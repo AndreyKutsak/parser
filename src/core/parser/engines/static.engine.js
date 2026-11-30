@@ -208,13 +208,17 @@ const fetchPage = async (url, options = {}) => {
   } else if (jsonHtmlField) {
     try {
       const json = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
-      if (json[jsonHtmlField]) htmlContent = json[jsonHtmlField];
+      // Поле верхнього рівня або крапковий шлях: "components.0.effects.html" (Livewire)
+      const html = json[jsonHtmlField] ?? resolveJsonPath(json, jsonHtmlField);
+      if (typeof html === 'string' && html) htmlContent = html;
     } catch { /* не JSON — парсимо як HTML */ }
   }
 
   const $ = cheerio.load(htmlContent, { decodeEntities: true });
   const finalUrl = response.request?.res?.responseUrl || url;
-  return { $, status: response.status, duration, rawJsonItems, finalUrl };
+  const setCookie = response.headers?.['set-cookie'] || [];
+  const rawBody = typeof response.data === 'string' ? response.data : null;
+  return { $, status: response.status, duration, rawJsonItems, finalUrl, setCookie, rawBody };
 };
 
 // Обгортка фіксує відповіді сайтів 4xx/5xx і таймаути на сторінці "Помилки" (поведінка не змінюється)

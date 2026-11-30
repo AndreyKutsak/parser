@@ -4,6 +4,7 @@ const { extractAll, extractRecord } = require('../../core/parser/selector.servic
 const parserService = require('../../core/parser/parser.service');
 const proxyManager = require('../../core/proxy/proxy.manager');
 const siteAuthService = require('../../core/site-auth/site-auth.service');
+const { isPreRequestActive, runPreRequest, applyPreVars } = require('../../core/parser/pre-request');
 const logger = require('../../utils/logger');
 
 const MAX_PREVIEW_RECORDS = 20;
@@ -109,7 +110,20 @@ exports.preview = async (req, res, next) => {
       ...(isDynamic ? { standalone: true } : {}),
     };
 
-    const { $, status, rawJsonItems, finalUrl } = await fetchEngine.fetchPage(url, fetchOptions);
+    // Попередній запит (сесія / CSRF): cookies і {{pre.назва}} для основного запиту
+    let fetchUrl = url;
+    if (isPreRequestActive(options.preRequest)) {
+      const { standalone, ...preFetchOptions } = fetchOptions;
+      const pre = await runPreRequest(options.preRequest, staticEngine, preFetchOptions);
+      const applied = applyPreVars({ url, body: fetchOptions.body, headers: fetchOptions.headers }, pre.vars);
+      fetchUrl = applied.url;
+      fetchOptions.body = applied.body;
+      fetchOptions.headers = applied.headers;
+      fetchOptions.cookies = pre.cookies;
+      logger.info('Preview parse: попередній запит виконано', { url: options.preRequest.url, vars: Object.keys(pre.vars) });
+    }
+
+    const { $, status, rawJsonItems, finalUrl } = await fetchEngine.fetchPage(fetchUrl, fetchOptions);
     logger.info('Preview parse: сторінку завантажено', { url, status, engine, finalUrl });
 
     // 401/403 signal auth failure directly; a 200 that silently redirected to a login
@@ -201,8 +215,17 @@ exports.preview = async (req, res, next) => {
       return res.status(upstream.status).json({
         success: false,
         upstreamError: true,
+        ...(err.isPreRequest ? { preRequestError: true } : {}),
         message: upstream.message,
         error: err.message.split('\n')[0],
+      });
+    }
+    // Сторінка сесії відповіла помилкою або на ній не знайшлися токени — це стан сайту, а не наш збій
+    if (err.isPreRequest) {
+      return res.status(502).json({
+        success: false,
+        preRequestError: true,
+        message: err.message.split('\n')[0],
       });
     }
     next(err);

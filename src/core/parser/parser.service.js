@@ -258,6 +258,8 @@ const cancellableSleep = async (taskId, min, max) => {
 const staticEngine = require("./engines/static.engine");
 const dynamicEngine = require("./engines/dynamic.engine");
 const { extractAll, extractRecord, getNextPageUrl } = require("./selector.service");
+const { isPreRequestActive, runPreRequest, applyPreVars, mergeCookieStrings } = require("./pre-request");
+const orderCounter = require("./order-counter.service");
 const proxyManager = require("../proxy/proxy.manager");
 const resultRepo = require("../../db/repositories/result.repository");
 const taskRepo = require("../../db/repositories/task.repository");
@@ -288,6 +290,7 @@ class ParserService {
     let totalRecords = 0;
     let pagesVisited = 0;
     let lastActivityAt = Date.now();
+    let runCancelled = false; // скасування вже помічене в цьому запуску
     const pageLog = []; // лог кожної сторінки
     // Кеш і лічильники follow-полів у режимі «вибір за збігом» (спільні для всіх сторінок прогону)
     const matchCache = new Map();
@@ -364,8 +367,52 @@ class ParserService {
       const delay = task.options?.delay ?? 1000;
       const retries = task.options?.retries ?? 3;
 
-      // Нормалізуємо список запитів (один або кілька URL)
-      const requestList = this._buildRequestList(task);
+      // Попередній запит (сесія / CSRF): cookies сесії → до cookies задачі, змінні → {{pre.назва}}.
+      // Виконується до поділу на звичайні/шаблонні запити, щоб {{pre.*}} не вважались шаблоном полів.
+      let preVars = null;
+      let preCookies = null;
+      if (isPreRequestActive(task.options?.preRequest)) {
+        const preCfg = task.options.preRequest;
+        emit(task._id, { type: "page:start", runId, url: preCfg.url, method: "GET", page: 0 });
+        const pre = await runPreRequest(
+          preCfg,
+          staticEngine,
+          this._buildFetchOptions(task, { method: "GET", headers: {}, body: null }, proxy),
+        );
+        emit(task._id, { type: "page:fetch", runId, url: preCfg.url, page: 0, status: pre.status });
+        logger.info("Попередній запит виконано", {
+          taskId: task._id,
+          url: preCfg.url,
+          vars: Object.keys(pre.vars),
+        });
+        preVars = pre.vars;
+        preCookies = pre.cookies;
+        task = { ...task, options: { ...task.options, cookies: pre.cookies } };
+      }
+
+      // Проксі на запит: fixed — той самий; rotate — наступний із пулу щоразу.
+      const nextProxy = async () => {
+        if (!task.proxy?.enabled) return null;
+        if (task.proxy.rotate) return proxyManager.getNextProxy(task.proxy.pool || "all");
+        return proxy;
+      };
+
+      // Режим «підрахунок замовлень за день» — повністю окремий від звичайного парсингу:
+      // замість списку запитів виконує бінарний пошук меж дня (див. order-counter.service).
+      const orderCfg = task.options?.orderCount;
+      const orderCountEnabled = !!(orderCfg && orderCfg.enabled && orderCfg.url);
+
+      // Нормалізуємо список запитів (один або кілька URL). У режимі підрахунку — порожньо.
+      const requestList = orderCountEnabled
+        ? []
+        : this._buildRequestList(task).map((r) =>
+            preVars
+              ? applyPreVars(
+                  { ...r, cookies: r.cookies ? mergeCookieStrings(r.cookies, preCookies) : r.cookies },
+                  preVars,
+                )
+              : r,
+          );
 
       // Розділяємо звичайні запити та шаблонні (містять {{field}} у URL або тілі)
       // Без прапора g — інакше .test() зрушує lastIndex і ламає повторні виклики
@@ -401,7 +448,8 @@ class ParserService {
       // ── Цикл по звичайних запитах ────────────────────────────────────────
       const REQUEST_CONCURRENCY = parseInt(process.env.REQUEST_CONCURRENCY) || 3;
       const runBaseRequest = async (req) => {
-        let reqProxy = proxy;
+        // Проксі на кожен запит, якщо увімкнено proxy.perRequest (інакше — спільний на весь прогін)
+        let reqProxy = task.proxy?.perRequest ? await nextProxy() : proxy;
         const fetchOptions = this._buildFetchOptions(task, req, reqProxy);
 
         // Вибираємо селектори: власні для запиту або загальні задачі
@@ -434,8 +482,10 @@ class ParserService {
         // ── Цикл пагінації для поточного запиту ──────────────────────────
         while (currentUrl && pagesVisited < maxPages) {
           // Перевіряємо скасування на початку кожної ітерації
-          if (cancelledTasks.has(String(task._id))) {
+          if (runCancelled || cancelledTasks.has(String(task._id))) {
             cancelledTasks.delete(String(task._id));
+            // Прапорець запуску — щоб інші потоки списку запитів теж зупинились (глобальний уже видалено)
+            runCancelled = true;
             logger.info("Парсинг зупинено вручну", { taskId: task._id });
             currentUrl = null;
             break;
@@ -1084,10 +1134,22 @@ class ParserService {
 
       };
 
+      // options.requestConcurrency задано — стільки потоків, і кожен робить паузу delay…2×delay
+      // між своїми запитами (для сайтів з лімітом частоти, напр. 5 запитів/хв з IP).
+      // Не задано — як раніше: REQUEST_CONCURRENCY потоків без пауз між запитами списку.
+      const ownConcurrency = parseInt(task.options?.requestConcurrency) || 0;
+      const workerCount = ownConcurrency || REQUEST_CONCURRENCY;
       const reqQueue = [...baseRequests];
       await Promise.all(
-        Array.from({ length: Math.min(REQUEST_CONCURRENCY, Math.max(1, reqQueue.length)) }, async () => {
+        Array.from({ length: Math.min(workerCount, Math.max(1, reqQueue.length)) }, async () => {
+          let first = true;
           while (reqQueue.length > 0) {
+            if (ownConcurrency && !first) await cancellableSleep(task._id, delay, delay * 2);
+            first = false;
+            if (runCancelled || cancelledTasks.has(String(task._id))) {
+              runCancelled = true;
+              break;
+            }
             const req = reqQueue.shift();
             if (req) await runBaseRequest(req);
           }
@@ -1107,7 +1169,7 @@ class ParserService {
 
         for (const tmplReq of templateRequests) {
           for (const result of savedResults) {
-            if (cancelledTasks.has(String(task._id))) break;
+            if (runCancelled || cancelledTasks.has(String(task._id))) break;
             const itemData = result.data ?? {};
             const expandedUrl = substitute(tmplReq.url, itemData);
             const expandedBody = tmplReq.body?.data
@@ -1174,6 +1236,110 @@ class ParserService {
         } // end if (savedResults.length)
       } // end if (templateRequests.length)
 
+      // ── Режим підрахунку замовлень за день ───────────────────────────────
+      if (orderCountEnabled) {
+        const tzNow = new Date(
+          new Date().toLocaleString("en-US", { timeZone: "Europe/Kyiv" }),
+        );
+        const dateSpecs =
+          Array.isArray(orderCfg.dates) && orderCfg.dates.length
+            ? orderCfg.dates
+            : ["today"];
+        const dayKeys = dateSpecs
+          .map((s) => orderCounter.resolveDateSpec(s, tzNow))
+          .filter((k) => k != null);
+        if (!dayKeys.length) {
+          throw new Error("Підрахунок замовлень: не задано жодної коректної дати");
+        }
+        if (!Number.isFinite(parseInt(orderCfg.anchorId))) {
+          throw new Error("Підрахунок замовлень: не задано стартовий номер (anchorId)");
+        }
+
+        const probeState = { preVars, cookies: task.options?.cookies ?? null };
+        const probe = this._buildOrderProbe(task, orderCfg, {
+          runId,
+          probeState,
+          nextProxy,
+          delay,
+          emit,
+        });
+
+        emit(task._id, {
+          type: "page:start",
+          runId,
+          url: orderCfg.url,
+          method: orderCfg.method || "GET",
+          page: 1,
+        });
+
+        const counted = await orderCounter.countOrdersPerDay({
+          probe,
+          dates: dayKeys,
+          anchorId: parseInt(orderCfg.anchorId),
+          minId: orderCfg.minId ? parseInt(orderCfg.minId) : 1,
+          nudgeSpan: orderCfg.nudgeSpan ?? 8,
+          maxProbes: orderCfg.maxProbes ?? 400,
+          onProbe: ({ id, found, probes }) => {
+            if (cancelledTasks.has(String(task._id))) {
+              const e = new Error("Зупинено вручну");
+              e.isProbeLimit = true; // завершуємо як частковий результат, а не як помилку
+              throw e;
+            }
+            if (probes % 5 === 0) {
+              emit(task._id, {
+                type: "page:fetch",
+                runId,
+                url: `${orderCfg.url}#probe=${id}`,
+                page: 1,
+                status: found ? 200 : 404,
+              });
+            }
+          },
+        });
+
+        const checkedAt = nowKyiv();
+        const toSave = counted.records.map((rec, i) => ({
+          taskId: task._id,
+          runId,
+          url: orderCfg.url,
+          page: 1,
+          seq: i,
+          status: "ok",
+          data: {
+            Дата: rec.date,
+            "Кількість замовлень": rec.count,
+            "Перший номер": rec.firstOrderId,
+            "Останній номер": rec.lastOrderId,
+            "Перевірено": checkedAt,
+            ...(rec.note ? { Примітка: rec.note } : {}),
+          },
+        }));
+
+        if (toSave.length) {
+          await resultRepo.insertMany(toSave);
+          await sendNotification(task, runId, toSave, "order-count");
+          totalRecords += toSave.length;
+        }
+        pagesVisited = Math.max(pagesVisited, counted.probes);
+
+        logger.info("Підрахунок замовлень завершено", {
+          taskId: task._id,
+          runId,
+          days: counted.records.length,
+          probes: counted.probes,
+          maxOrderId: counted.maxOrderId,
+          partial: counted.partial,
+        });
+        emit(task._id, {
+          type: "page:done",
+          runId,
+          url: orderCfg.url,
+          page: 1,
+          records: toSave.length,
+          ...(counted.partial ? { error: counted.error } : {}),
+        });
+      }
+
       const duration = Date.now() - startTime;
       const now = new Date();
       const stats = {
@@ -1218,6 +1384,8 @@ class ParserService {
         duration,
       });
 
+      // Скасування, помічене в циклах з break без видалення, не має зупинити наступний запуск
+      cancelledTasks.delete(String(task._id));
       return { runId, totalRecords, duration, pages: pagesVisited };
     } catch (err) {
       // If a cancel was requested but the task threw before the cancellation check
@@ -1341,6 +1509,148 @@ class ParserService {
       proxy,
       jsonHtmlField: task.options?.jsonHtmlField ?? null,
       jsonPath: task.options?.jsonPath ?? null,
+    };
+  }
+
+  /**
+   * Будує функцію probe(orderId) для режиму підрахунку замовлень — універсальну для будь-якого
+   * сайту. Інкапсулює: підстановку {{orderId}} та {{pre.*}} в URL/тіло/заголовки, запит статичним
+   * рушієм із проксі (ротація на запит), обробку ліміту частоти (чекати N с + оновити токен сесії +
+   * змінити проксі), і витяг дати з HTML (селектор+regex) або JSON (шлях), а також ознаки «знайдено».
+   *
+   * @param {object}   task
+   * @param {object}   cfg        - task.options.orderCount
+   * @param {object}   ctx        - { runId, probeState, nextProxy, delay, emit }
+   * @returns {(orderId:number)=>Promise<{found:boolean, date:string|null}>}
+   */
+  _buildOrderProbe(task, cfg, ctx) {
+    const idVar = cfg.orderIdVar || "orderId";
+    const idToken = `{{${idVar}}}`;
+    const { probeState } = ctx;
+
+    const buildReq = (orderId) => {
+      const sub = (s) => String(s).split(idToken).join(String(orderId));
+      let bodyData = null;
+      if (cfg.body?.data != null) {
+        bodyData =
+          typeof cfg.body.data === "string"
+            ? sub(cfg.body.data)
+            : JSON.parse(sub(JSON.stringify(cfg.body.data)));
+      }
+      let req = {
+        url: sub(cfg.url),
+        method: cfg.method || "GET",
+        headers: cfg.headers
+          ? cfg.headers instanceof Map
+            ? Object.fromEntries(cfg.headers)
+            : { ...cfg.headers }
+          : {},
+        body: bodyData != null ? { format: cfg.body?.format || "json", data: bodyData } : null,
+        cookies: probeState.cookies,
+        selectors: null,
+      };
+      // Підстановка {{pre.*}} зі сторінки сесії (напр. CSRF-токен і снапшот Livewire)
+      if (probeState.preVars) req = applyPreVars(req, probeState.preVars);
+      return req;
+    };
+
+    // Оновлення сесії/токена (напр. після очікування ліміту частоти)
+    const refresh = async (reqProxy) => {
+      if (!isPreRequestActive(task.options?.preRequest)) return;
+      const pre = await runPreRequest(
+        task.options.preRequest,
+        staticEngine,
+        this._buildFetchOptions(task, { method: "GET", headers: {}, body: null }, reqProxy),
+      );
+      probeState.preVars = pre.vars;
+      probeState.cookies = pre.cookies;
+    };
+
+    // Ввічлива пауза між запитами (міжзапитний інтервал). Перший запит — без паузи.
+    let firstProbe = true;
+    const spacing = async () => {
+      if (firstProbe) { firstProbe = false; return; }
+      await cancellableSleep(task._id, ctx.delay, ctx.delay);
+    };
+
+    const rateRe = cfg.rateLimitPattern ? new RegExp(cfg.rateLimitPattern) : null;
+    const notFoundRe = cfg.notFoundPattern ? new RegExp(cfg.notFoundPattern) : null;
+    const dateRe = cfg.dateRegex ? new RegExp(cfg.dateRegex) : null;
+    const maxRateRetries = cfg.rateLimitRetries ?? 5;
+
+    const extractDate = ($, rawBody) => {
+      if (cfg.dateJsonPath) {
+        let json = null;
+        try { json = JSON.parse(rawBody); } catch { return null; }
+        let v = resolveJsonPath(json, cfg.dateJsonPath);
+        if (Array.isArray(v)) v = v[0];
+        return v != null ? String(v) : null;
+      }
+      let raw;
+      if (cfg.dateSelector) {
+        const el = $(cfg.dateSelector).first();
+        if (!el.length) return null;
+        raw = cfg.dateAttr ? el.attr(cfg.dateAttr) : el.text();
+      } else {
+        raw = $("body").text();
+      }
+      return raw != null ? String(raw) : null;
+    };
+
+    return async (orderId) => {
+      await spacing();
+      for (let attempt = 0; attempt <= maxRateRetries; attempt++) {
+        const reqProxy = await ctx.nextProxy();
+        const req = buildReq(orderId);
+        const fetchOptions = {
+          ...this._buildFetchOptions(task, req, reqProxy),
+          jsonHtmlField: cfg.jsonHtmlField || null, // розгорнути HTML із JSON (Livewire)
+          jsonPath: null,
+        };
+        const { $, rawBody, status } = await staticEngine.fetchPage(req.url, fetchOptions);
+        const text = rawBody != null ? rawBody : $("body").text();
+
+        // Ліміт частоти: чекаємо вказану кількість секунд, оновлюємо токен і повторюємо
+        if (rateRe) {
+          const rm = text.match(rateRe);
+          if (rm) {
+            if (attempt >= maxRateRetries) {
+              throw new Error(
+                `Підрахунок замовлень: сайт тримає ліміт частоти після ${maxRateRetries} спроб — збільште затримку або додайте проксі`,
+              );
+            }
+            const secs = parseInt(rm[1], 10);
+            const waitMs = Math.min(
+              (Number.isFinite(secs) ? secs : Math.ceil(ctx.delay / 1000) || 5) * 1000 + 500,
+              120000,
+            );
+            ctx.emit(task._id, {
+              type: "page:fetch",
+              runId: ctx.runId,
+              url: `${cfg.url}#rate-limit`,
+              page: 1,
+              status: 429,
+            });
+            await new Promise((r) => setTimeout(r, waitMs));
+            await refresh(reqProxy).catch(() => {});
+            continue;
+          }
+        }
+
+        if (status >= 500) {
+          throw new Error(`Підрахунок замовлень: сайт повернув HTTP ${status}`);
+        }
+        if (notFoundRe && notFoundRe.test(text)) return { found: false, date: null };
+
+        let dateStr = extractDate($, rawBody);
+        if (dateStr && dateRe) {
+          const m = dateStr.match(dateRe);
+          dateStr = m ? (m[1] ?? m[0]) : null;
+        }
+        const key = orderCounter.dmyToKey(dateStr);
+        return { found: key != null, date: key != null ? dateStr : null };
+      }
+      return { found: false, date: null };
     };
   }
 
