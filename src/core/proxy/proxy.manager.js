@@ -2,7 +2,30 @@
  * Proxy Manager — handles proxy rotation, health tracking, and validation
  */
 const proxyRepo = require("../../db/repositories/proxy.repository");
-const { validateProxy, validateBatch, precheck, checkSite } = require("./proxy.validator");
+const { validateProxy, validateBatch, precheck, checkSite, checkSiteBatch, fetchSiteOnce } = require("./proxy.validator");
+
+/**
+ * Приводить введене користувачем до URL: "zapchasty.com.ua" → "https://zapchasty.com.ua/".
+ * Повну адресу сторінки (з http(s):// і шляхом) лишає як є. Кидає 400, якщо це не адреса сайту.
+ */
+const normalizeSiteUrl = (input) => {
+  let s = String(input || "").trim();
+  if (!/^https?:\/\//i.test(s)) s = "https://" + s;
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    u = null;
+  }
+  if (!u || !u.hostname.includes(".") || /\s/.test(s)) {
+    throw Object.assign(new Error("Вкажіть домен сайту, напр. zapchasty.com.ua, або повну адресу сторінки"), { statusCode: 400 });
+  }
+  return u.toString();
+};
+
+const toSiteCheck = (url, r) => ({
+  url, ok: r.ok, status: r.status, responseTime: r.responseTime, title: r.title, blocked: r.blocked, error: r.error, at: new Date(),
+});
 const { validateWgConfig } = require("./wg-config");
 const { validateOvpnConfig } = require("./ovpn-config");
 const vpngate = require("./vpngate.importer");
@@ -436,10 +459,8 @@ class ProxyManager {
    * Перевірити проксі/VPN на конкретному сайті (напр. https://zapchasty.com.ua/).
    * Результат зберігається в lastSiteCheck; статус проксі не змінює.
    */
-  async checkSiteById(id, url) {
-    if (!/^https?:\/\/[^\s]+$/i.test(String(url || ""))) {
-      throw Object.assign(new Error("Вкажіть адресу сайту, що починається з http:// або https://"), { statusCode: 400 });
-    }
+  async checkSiteById(id, rawUrl) {
+    const url = normalizeSiteUrl(rawUrl);
     const proxy = await proxyRepo.findById(id);
     if (!proxy) throw Object.assign(new Error("Проксі не знайдено"), { statusCode: 404 });
     if (proxy.kind === "vpn" && proxy.vpnEnabled === false) {
@@ -447,10 +468,56 @@ class ProxyManager {
     }
     const result = await checkSite(proxy, url);
     const { via } = result;
-    await proxyRepo.update(id, {
-      lastSiteCheck: { url, ok: via.ok, status: via.status, responseTime: via.responseTime, title: via.title, blocked: via.blocked, error: via.error, at: new Date() },
-    });
+    await proxyRepo.update(id, { lastSiteCheck: toSiteCheck(url, via) });
     return result;
+  }
+
+  /**
+   * Перевірити всі проксі/VPN на одному сайті (у фоні; прогрес — у getCheckStatus з mode: "site").
+   * Спільний з checkAll стан не дає запустити дві масові перевірки одночасно.
+   * Статус і лічильник помилок проксі не змінює — лише lastSiteCheck.
+   */
+  startSiteCheckAll(rawUrl) {
+    const url = normalizeSiteUrl(rawUrl);
+    if (this._checkStatus.running) {
+      const st = this._checkStatus;
+      throw Object.assign(new Error(`Перевірка вже виконується: ${st.done}/${st.total}`), { statusCode: 409 });
+    }
+    this._checkStatus = {
+      running: true, mode: "site", url, trigger: "manual", startedAt: new Date(), finishedAt: null,
+      total: 0, done: 0, ok: 0, blocked: 0, bad: 0, direct: null, error: null,
+    };
+    const st = this._checkStatus;
+
+    const run = async () => {
+      try {
+        const { items: all } = await proxyRepo.findAll({ limit: 100000 });
+        const proxies = all.filter((p) => !(p.kind === "vpn" && p.vpnEnabled === false));
+        st.total = proxies.length;
+        logger.info(`Site check: ${proxies.length} proxies on ${url}`);
+        // Прямий запит з сервера — один раз, для порівняння (чи сайт узагалі відкривається)
+        const directP = fetchSiteOnce(url, null).then((d) => {
+          st.direct = { ok: d.ok, status: d.status, responseTime: d.responseTime, blocked: d.blocked, error: d.error };
+        });
+        await checkSiteBatch(proxies, url, async (proxy, r) => {
+          st.done++;
+          if (r.ok) st.ok++;
+          else if (r.blocked) st.blocked++;
+          else st.bad++;
+          await proxyRepo.update(proxy._id, { lastSiteCheck: toSiteCheck(url, r) });
+        });
+        await directP;
+        logger.info("Site check complete", { url, ok: st.ok, blocked: st.blocked, bad: st.bad, total: st.total });
+      } catch (err) {
+        st.error = err.message;
+        logger.error("Site check failed", { url, error: err.message });
+      } finally {
+        st.running = false;
+        st.finishedAt = new Date();
+      }
+    };
+    run();
+    return { url };
   }
 
   async recordFailure(id) {

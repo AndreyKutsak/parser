@@ -3357,6 +3357,7 @@ const loadProxies = async () => {
 
     state.proxies = data.items;
     renderProxiesTable(data);
+    fillSiteDomain();
 
     const s = statsData;
     UI.setHtml("proxy-stat-total", s.total || 0);
@@ -3378,6 +3379,61 @@ const loadProxies = async () => {
 
 let _proxyCheckPoll = null;
 
+const hostOf = (url) => {
+  try { return new URL(url).host; } catch { return url; }
+};
+
+/** Рядок стану масової перевірки на сайті (mode: "site"). */
+const siteCheckStatusLine = (st) => {
+  const host = escHtml(hostOf(st.url));
+  const counts =
+    `відкривається <b style="color:var(--success)">${st.ok}</b> · сайт блокує <b style="color:var(--danger)">${st.blocked}</b> · ` +
+    `не відкривається <b style="color:var(--danger)">${st.bad}</b>`;
+  const d = st.direct;
+  const direct = d
+    ? ` · напряму з сервера: ${d.ok ? `<span style="color:var(--success)">✓ ${d.status}</span>` : `<span style="color:var(--danger)">✗ ${d.blocked ? `блокує (${d.status})` : escHtml(d.error || `HTTP ${d.status}`)}</span>`}`
+    : "";
+  if (st.running) {
+    const pct = st.total ? Math.round((st.done / st.total) * 100) : 0;
+    return `<b>Перевірка на ${host}:</b> ${st.done}/${st.total} (${pct}%) · ${counts}${direct}`;
+  }
+  if (st.error) return `<span style="color:var(--danger)">Перевірка на ${host} ${UI.fmtDate(st.finishedAt)} не вдалася: ${escHtml(st.error)}</span>`;
+  return `Остання перевірка на ${host} ${UI.fmtDate(st.finishedAt)}: ${counts} (з ${st.total})${direct}`;
+};
+
+const SITE_DOMAIN_KEY = "proxySiteDomain";
+
+/** Значення поля домену на сторінці проксі (порожнє — якщо не введено). */
+const siteDomainInput = () => document.getElementById("proxy-site-domain");
+
+const fillSiteDomain = () => {
+  const el = siteDomainInput();
+  if (!el || el.value) return;
+  try { el.value = localStorage.getItem(SITE_DOMAIN_KEY) || ""; } catch { /* приватний режим */ }
+};
+
+const checkAllProxiesOnSite = async () => {
+  const el = siteDomainInput();
+  const value = el.value.trim();
+  if (!value) {
+    el.focus();
+    return UI.toast("Введіть домен сайту", "warning");
+  }
+  try { localStorage.setItem(SITE_DOMAIN_KEY, value); } catch { /* приватний режим */ }
+  const btn = document.getElementById("btn-check-site-all");
+  UI.loading(btn, true);
+  try {
+    const r = await API.proxies.checkSiteAll(value);
+    UI.toast(`Перевірку на ${hostOf(r.url)} розпочато`, "info");
+    pollProxyCheck();
+    renderProxyCheckStatus();
+  } catch (err) {
+    UI.toast(err.message, err.status === 409 ? "warning" : "error");
+  } finally {
+    UI.loading(btn, false);
+  }
+};
+
 /** Рядок стану: прогрес поточної перевірки / результат останньої / наступний автозапуск. */
 const renderProxyCheckStatus = async () => {
   try {
@@ -3386,7 +3442,9 @@ const renderProxyCheckStatus = async () => {
       ? `Автоперевірка: <span class="code">${escHtml(st.schedule.cron)}</span>, наступна ${UI.fmtDate(st.schedule.nextRun)}`
       : "Автоперевірка вимкнена";
     let line;
-    if (st.running) {
+    if (st.mode === "site") {
+      line = siteCheckStatusLine(st);
+    } else if (st.running) {
       const pct = st.total ? Math.round((st.done / st.total) * 100) : 0;
       line = `<b>Перевірка виконується:</b> ${st.done}/${st.total} (${pct}%) · робочих ${st.ok} · неробочих ${st.bad}`;
     } else if (st.finishedAt) {
@@ -3736,7 +3794,8 @@ const openSiteCheck = (id) => {
     `Перевірка на сайті: ${p?.kind === "vpn" ? `VPN ${p.name || p.vpnEndpoint}` : `${p?.host}:${p?.port}`}`;
   let last = "";
   try { last = localStorage.getItem("siteCheckUrl") || ""; } catch { /* приватний режим */ }
-  document.getElementById("site-check-url").value = p?.lastSiteCheck?.url || last;
+  // Домен із поля на сторінці має пріоритет — щоб перевіряти той самий сайт, що й «Перевірити всі на сайті»
+  document.getElementById("site-check-url").value = siteDomainInput()?.value.trim() || p?.lastSiteCheck?.url || last;
   document.getElementById("site-check-result").innerHTML = "";
   document.getElementById("site-check-modal").classList.add("open");
 };
@@ -4860,6 +4919,7 @@ Object.assign(window, {
   closeVpnGateModal,
   startVpnGateImport,
   openSiteCheck,
+  checkAllProxiesOnSite,
   runSiteCheck,
   toggleProxyChoice,
   showSubTaskHistory,

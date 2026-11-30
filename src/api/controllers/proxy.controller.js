@@ -175,6 +175,20 @@ exports.checkSite = async (req, res, next) => {
 };
 
 /**
+ * POST /api/proxies/check-site-all — перевірити всі проксі/VPN на одному сайті (у фоні): { url }
+ * url — домен (zapchasty.com.ua) або повна адреса сторінки. Прогрес — GET /api/proxies/check-status (mode: "site").
+ */
+exports.checkSiteAll = async (req, res, next) => {
+  try {
+    const { url } = proxyManager.startSiteCheckAll(req.body?.url);
+    res.json({ success: true, url, message: "Site check started in background" });
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ success: false, message: err.message });
+    next(err);
+  }
+};
+
+/**
  * POST /api/proxies/vpn — додати VPN: { type?: 'wireguard'|'openvpn', name, config, username?, password?, tags?, note? }
  * Тип визначається за вмістом конфігу (.conf WireGuard або .ovpn OpenVPN).
  */

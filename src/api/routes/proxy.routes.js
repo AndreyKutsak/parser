@@ -21,6 +21,7 @@ router.post("/import", validateImport, proxy.importBulk);
 router.post("/bulk-delete", proxy.removeBulk);
 router.post("/check-all", proxy.checkAll);
 router.get("/check-status", proxy.checkStatus);
+router.post("/check-site-all", proxy.checkSiteAll);
 router.post("/reset-errors", proxy.resetErrors);
 router.post("/delete-dead", proxy.deleteDead);
 router.get("/stats", proxy.stats);

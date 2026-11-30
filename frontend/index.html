@@ -833,6 +833,27 @@
             </div>
           </div>
 
+          <div class="card" style="padding: 12px 16px; margin-bottom: 12px">
+            <label class="form-label" for="proxy-site-domain">Перевірка на сайті</label>
+            <div class="flex-gap">
+              <input
+                id="proxy-site-domain"
+                class="form-control"
+                style="max-width: 360px"
+                placeholder="zapchasty.com.ua"
+                autocomplete="off"
+                onkeydown="if (event.key === 'Enter') checkAllProxiesOnSite()"
+              />
+              <button id="btn-check-site-all" class="btn btn-primary btn-sm" onclick="checkAllProxiesOnSite()">
+                Перевірити всі на сайті
+              </button>
+            </div>
+            <p class="form-hint" style="margin: 6px 0 0">
+              Домен або адреса сторінки. Кожен проксі й VPN робить один запит на цей сайт; результат — під адресою проксі в таблиці.
+              Статус проксі не змінюється. Кнопка «Сайт» у рядку перевіряє один проксі на цьому ж домені.
+            </p>
+          </div>
+
           <div
             id="proxy-check-status"
             class="card"

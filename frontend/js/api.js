@@ -203,6 +203,7 @@ const API = (() => {
     delete: (id) => request("DELETE", `/proxies/${id}`),
     check: (id) => request("POST", `/proxies/${id}/check`),
     checkSite: (id, url) => request("POST", `/proxies/${id}/check-site`, { url }),
+    checkSiteAll: (url) => request("POST", "/proxies/check-site-all", { url }),
     createVpn: (b) => request("POST", "/proxies/vpn", b),
     updateVpn: (id, b) => request("PUT", `/proxies/vpn/${id}`, b),
     importVpnGate: (b) => request("POST", "/proxies/vpn/import-vpngate", b),

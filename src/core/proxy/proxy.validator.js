@@ -245,4 +245,27 @@ const validateBatch = async (proxies, onResult, ctx = {}) => {
   return results;
 };
 
-module.exports = { validateProxy, validateBatch, precheck, checkSite };
+/**
+ * Перевірка списку проксі на одному сайті (пул воркерів, як у validateBatch). Лише запити через проксі —
+ * прямий запит з сервера для порівняння робить викликач один раз.
+ * @param {Array}    proxies
+ * @param {string}   url
+ * @param {Function} onResult - async callback(proxy, result)
+ */
+const checkSiteBatch = async (proxies, url, onResult) => {
+  let next = 0;
+  const worker = async () => {
+    while (next < proxies.length) {
+      const proxy = proxies[next++];
+      const result = await fetchSiteOnce(url, proxy);
+      try {
+        await onResult(proxy, result);
+      } catch (err) {
+        logger.warn("Site check: не вдалося зберегти результат", { proxy: `${proxy.host}:${proxy.port}`, error: err.message });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, proxies.length) }, worker));
+};
+
+module.exports = { validateProxy, validateBatch, precheck, checkSite, checkSiteBatch, fetchSiteOnce };
