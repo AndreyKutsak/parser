@@ -195,6 +195,40 @@ textarea.form-control { resize: vertical; min-height: 80px; }
 .form-hint { font-size: 11px; color: var(--text-2); margin-top: 4px; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 
+/* ── Пояснювальна панель у формі (callout) ───────────────────────── */
+.form-callout {
+  border: 1px solid var(--border); border-left: 3px solid var(--primary);
+  background: #f0f6ff; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;
+}
+.form-callout .fc-title { font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+.form-callout ol { margin: 0 0 0 18px; padding: 0; font-size: 12px; color: var(--text-2); }
+.form-callout ol li { margin: 3px 0; }
+.form-callout .fc-actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+.form-callout code {
+  background: #e4edff; padding: 1px 5px; border-radius: 4px;
+  font-size: 11px; color: var(--text);
+}
+
+/* Крок у формі з номером — для зрозумілого порядку дій */
+.form-step > .form-label::before {
+  content: attr(data-step); display: inline-grid; place-items: center;
+  width: 18px; height: 18px; margin-right: 7px; border-radius: 99px;
+  background: var(--primary); color: #fff; font-size: 11px; font-weight: 700;
+  vertical-align: 2px;
+}
+
+/* Згортання «Додатково» */
+details.form-advanced { margin: 4px 0 16px; }
+details.form-advanced > summary {
+  cursor: pointer; font-size: 12px; color: var(--text-2);
+  font-weight: 500; list-style: none; user-select: none; padding: 4px 0;
+}
+details.form-advanced > summary::-webkit-details-marker { display: none; }
+details.form-advanced > summary::before { content: "▸ "; }
+details.form-advanced[open] > summary::before { content: "▾ "; }
+details.form-advanced > summary:hover { color: var(--text); }
+.form-advanced-body { padding: 8px 0 0 4px; border-left: 2px solid var(--border); padding-left: 12px; margin-top: 8px; }
+
 /* ── Modals ──────────────────────────────────────────────────────── */
 .modal-overlay {
   display: none; position: fixed; inset: 0; z-index: 1000;

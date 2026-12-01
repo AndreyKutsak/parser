@@ -3958,6 +3958,47 @@ const populateProxyChoice = async (proxyCfg = {}) => {
   if (!sel.value) sel.value = current.startsWith("pool:") ? current : "pool:all";
 };
 
+// Заповнює форму готовим прикладом для service-market.com.ua (Livewire):
+// попередній запит (сесія/CSRF) + режим підрахунку замовлень за день.
+const fillServiceMarketPreset = () => {
+  const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+  const check = (id, on) => { const el = document.getElementById(id); if (el) el.checked = on; };
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? "block" : "none"; };
+  const BASE = "https://www.service-market.com.ua";
+
+  // Попередній запит (сесія, CSRF-токен)
+  check("tf-pre-enabled", true);
+  show("tf-pre-options", true);
+  set("tf-pre-url", `${BASE}/ua/tracking`);
+  set("tf-pre-vars", "token | script[data-csrf] | data-csrf\nsnapshot | div.status-page__wrap | wire:snapshot");
+
+  // Розгортання HTML із JSON-відповіді Livewire
+  set("tf-json-html-field", "components.0.effects.html");
+
+  // Режим підрахунку замовлень за день
+  check("tf-oc-enabled", true);
+  show("tf-oc-options", true);
+  set("tf-oc-url", `${BASE}/ua/livewire/update`);
+  set("tf-oc-method", "POST");
+  set("tf-oc-headers", JSON.stringify({ Referer: `${BASE}/ua/tracking`, Origin: BASE }));
+  set("tf-oc-body", JSON.stringify({
+    _token: "{{pre.token}}",
+    components: [{ snapshot: "{{pre.snapshot}}", updates: { orderId: "{{orderId}}" }, calls: [{ path: "", method: "submit", params: [] }] }],
+  }));
+  set("tf-oc-date-selector", ".status-details-row:first-child > span");
+  set("tf-oc-date-attr", "");
+  set("tf-oc-date-regex", "від\\s+([\\d.]+)");
+  set("tf-oc-date-json-path", "");
+  set("tf-oc-notfound", "не знайдено");
+  set("tf-oc-ratelimit", "Зачекайте\\s+(\\d+)");
+  set("tf-oc-dates", "yesterday");
+  // Пауза під ліміт сайту (~5 запитів / 40 с з однієї IP)
+  set("tf-delay", "9000");
+
+  UI.toast("Приклад заповнено. Вкажіть стартовий номер — будь-яке реальне замовлення.", "success");
+  document.getElementById("tf-oc-anchor")?.focus();
+};
+
 // Збирає конфіг режиму підрахунку замовлень за день із форми.
 const readOrderCount = () => {
   const g = (id) => document.getElementById(id)?.value?.trim() || "";
@@ -4561,6 +4602,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         ? "block"
         : "none";
     });
+  document
+    .getElementById("tf-oc-preset")
+    ?.addEventListener("click", fillServiceMarketPreset);
   document
     .getElementById("tf-notification-enabled")
     ?.addEventListener("change", (e) => {
