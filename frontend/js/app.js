@@ -952,6 +952,44 @@ const triggerExportDownload = async (fmt) => {
 };
 
 // ── Task Modal ────────────────────────────────────────────────────────────
+// Змінні попереднього запиту ↔ текст у формі, рядок на змінну:
+//   "назва | CSS-селектор | атрибут"  або  "назва | re: регулярний вираз"
+// (regex може містити «|», тому все після «re:» — це regex)
+const parsePreVars = (text) =>
+  String(text || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const bar = line.indexOf("|");
+      if (bar === -1) return null;
+      const name = line.slice(0, bar).trim();
+      let rest = line.slice(bar + 1);
+      let regex = null;
+      const reIdx = rest.search(/(^|\|)\s*re:/);
+      if (reIdx !== -1) {
+        regex = rest.slice(reIdx).replace(/^\|?\s*re:/, "").trim() || null;
+        rest = rest.slice(0, reIdx);
+      }
+      const [selector = "", attr = ""] = rest.split("|").map((s) => s.trim());
+      return { name, selector: selector || null, attr: attr || null, regex };
+    })
+    .filter((v) => v && v.name && (v.selector || v.regex));
+
+const formatPreVars = (vars) =>
+  (Array.isArray(vars) ? vars : [])
+    .map((v) =>
+      [
+        v.name,
+        v.selector || null,
+        v.selector && v.attr ? v.attr : null,
+        v.regex ? `re: ${v.regex}` : null,
+      ]
+        .filter(Boolean)
+        .join(" | "),
+    )
+    .join("\n");
+
 const openTaskModal = (task = null) => {
   state.editingTask = task;
   state.fields = [];
@@ -977,13 +1015,39 @@ const openTaskModal = (task = null) => {
   f("tf-delay", task?.options?.delay || 1000);
   f("tf-follow-delay", task?.options?.followDelay || 0);
   f("tf-detail-concurrency", task?.options?.detailConcurrency || 3);
+  f("tf-request-concurrency", task?.options?.requestConcurrency || "");
   f("tf-cron", task?.schedule?.cron || "");
   document.getElementById("tf-schedule-enabled").checked =
     task?.schedule?.enabled || false;
   document.getElementById("tf-proxy-enabled").checked =
     task?.proxy?.enabled || false;
+  {
+    const pr = document.getElementById("tf-proxy-per-request");
+    if (pr) pr.checked = !!task?.proxy?.perRequest;
+  }
   populateProxyChoice(task?.proxy || {});
   toggleProxyChoice();
+  {
+    // Режим підрахунку замовлень за день
+    const oc = task?.options?.orderCount || {};
+    document.getElementById("tf-oc-enabled").checked = !!oc.enabled;
+    document.getElementById("tf-oc-options").style.display = oc.enabled ? "block" : "none";
+    f("tf-oc-url", oc.url || "");
+    f("tf-oc-method", oc.method || "GET");
+    f("tf-oc-headers", oc.headers && Object.keys(oc.headers).length ? JSON.stringify(oc.headers) : "");
+    f("tf-oc-body", oc.body?.data ? (typeof oc.body.data === "string" ? oc.body.data : JSON.stringify(oc.body.data)) : "");
+    f("tf-oc-date-selector", oc.dateSelector || "");
+    f("tf-oc-date-attr", oc.dateAttr || "");
+    f("tf-oc-date-regex", oc.dateRegex || "");
+    f("tf-oc-date-json-path", oc.dateJsonPath || "");
+    f("tf-oc-notfound", oc.notFoundPattern || "");
+    f("tf-oc-ratelimit", oc.rateLimitPattern || "");
+    f("tf-oc-anchor", oc.anchorId || "");
+    f("tf-oc-minid", oc.minId || "");
+    f("tf-oc-dates", Array.isArray(oc.dates) && oc.dates.length ? oc.dates.join(", ") : "today");
+    f("tf-oc-max-probes", oc.maxProbes ?? 400);
+    f("tf-oc-nudge", oc.nudgeSpan ?? 8);
+  }
   document.getElementById("tf-crawl-enabled").checked =
     task?.options?.crawl?.enabled || false;
   document.getElementById("tf-crawl-options").style.display = task?.options
@@ -1003,6 +1067,14 @@ const openTaskModal = (task = null) => {
     task?.options?.ajaxHeader || false;
   f("tf-json-html-field", task?.options?.jsonHtmlField || "");
   f("tf-json-path", task?.options?.jsonPath || "");
+  {
+    const pre = task?.options?.preRequest;
+    const preOn = !!(pre?.url && pre.enabled !== false);
+    document.getElementById("tf-pre-enabled").checked = preOn;
+    document.getElementById("tf-pre-options").style.display = preOn ? "block" : "none";
+    f("tf-pre-url", pre?.url || "");
+    f("tf-pre-vars", formatPreVars(pre?.vars));
+  }
   f("tf-pagination-type", task?.pagination?.type || "next-button");
   f("tf-pagination-selector", task?.pagination?.selector || "");
   f("tf-pagination-maxpages", task?.pagination?.maxPages || 10);
@@ -1980,6 +2052,7 @@ const saveTask = async () => {
       delay: parseInt(g("tf-delay")) || 1000,
       followDelay: parseInt(g("tf-follow-delay")) || 0,
       detailConcurrency: parseInt(g("tf-detail-concurrency")) || 3,
+      requestConcurrency: parseInt(g("tf-request-concurrency")) || null,
       antiBot: gc("tf-antibot"),
       crawl: {
         enabled: gc("tf-crawl-enabled"),
@@ -1993,6 +2066,13 @@ const saveTask = async () => {
       ajaxHeader: gc("tf-ajax-header"),
       jsonHtmlField: g("tf-json-html-field") || null,
       jsonPath: g("tf-json-path") || null,
+      // URL і змінні зберігаються й при вимкненому прапорці — щоб не губились при тимчасовому вимкненні
+      preRequest: {
+        enabled: gc("tf-pre-enabled"),
+        url: g("tf-pre-url") || null,
+        vars: parsePreVars(document.getElementById("tf-pre-vars")?.value),
+      },
+      orderCount: readOrderCount(),
     },
   };
 
@@ -3878,12 +3958,49 @@ const populateProxyChoice = async (proxyCfg = {}) => {
   if (!sel.value) sel.value = current.startsWith("pool:") ? current : "pool:all";
 };
 
+// Збирає конфіг режиму підрахунку замовлень за день із форми.
+const readOrderCount = () => {
+  const g = (id) => document.getElementById(id)?.value?.trim() || "";
+  const enabled = !!document.getElementById("tf-oc-enabled")?.checked;
+  let headers = {};
+  const hs = g("tf-oc-headers");
+  if (hs) { try { headers = JSON.parse(hs); } catch { UI.toast("Заголовки підрахунку: некоректний JSON", "warning"); } }
+  // Тіло: якщо валідний JSON — зберігаємо об'єктом (зручно читати), інакше рядком
+  let bodyData = null;
+  const bs = g("tf-oc-body");
+  if (bs) { try { bodyData = JSON.parse(bs); } catch { bodyData = bs; } }
+  const dates = g("tf-oc-dates")
+    .split(",").map((s) => s.trim()).filter(Boolean);
+  return {
+    enabled,
+    url: g("tf-oc-url") || null,
+    method: g("tf-oc-method") || "GET",
+    orderIdVar: "orderId",
+    headers,
+    body: { format: "json", data: bodyData },
+    // Для Livewire-розгортання HTML із JSON беремо те ж поле, що й основний режим
+    jsonHtmlField: g("tf-json-html-field") || null,
+    dateSelector: g("tf-oc-date-selector") || null,
+    dateAttr: g("tf-oc-date-attr") || null,
+    dateRegex: g("tf-oc-date-regex") || null,
+    dateJsonPath: g("tf-oc-date-json-path") || null,
+    notFoundPattern: g("tf-oc-notfound") || null,
+    rateLimitPattern: g("tf-oc-ratelimit") || null,
+    anchorId: g("tf-oc-anchor") || null,
+    minId: g("tf-oc-minid") || null,
+    nudgeSpan: parseInt(g("tf-oc-nudge")) || 8,
+    maxProbes: parseInt(g("tf-oc-max-probes")) || 400,
+    dates: dates.length ? dates : ["today"],
+  };
+};
+
 const readProxyChoice = () => {
   const enabled = document.getElementById("tf-proxy-enabled").checked;
+  const perRequest = !!document.getElementById("tf-proxy-per-request")?.checked;
   const v = document.getElementById("tf-proxy-choice")?.value || "pool:all";
   return v.startsWith("pool:")
-    ? { enabled, rotate: true, pool: v.slice(5), proxyId: null }
-    : { enabled, rotate: false, pool: "all", proxyId: v };
+    ? { enabled, rotate: true, perRequest, pool: v.slice(5), proxyId: null }
+    : { enabled, rotate: false, perRequest, pool: "all", proxyId: v };
 };
 
 const importProxies = async () => {
@@ -4424,6 +4541,22 @@ document.addEventListener("DOMContentLoaded", async () => {
     .getElementById("tf-crawl-enabled")
     ?.addEventListener("change", (e) => {
       document.getElementById("tf-crawl-options").style.display = e.target
+        .checked
+        ? "block"
+        : "none";
+    });
+  document
+    .getElementById("tf-pre-enabled")
+    ?.addEventListener("change", (e) => {
+      document.getElementById("tf-pre-options").style.display = e.target
+        .checked
+        ? "block"
+        : "none";
+    });
+  document
+    .getElementById("tf-oc-enabled")
+    ?.addEventListener("change", (e) => {
+      document.getElementById("tf-oc-options").style.display = e.target
         .checked
         ? "block"
         : "none";

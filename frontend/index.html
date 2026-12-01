@@ -1606,6 +1606,18 @@
                   max="20"
                 />
               </div>
+              <div class="form-group">
+                <label class="form-label">Потоків для списку запитів</label>
+                <input
+                  id="tf-request-concurrency"
+                  type="number"
+                  class="form-control"
+                  min="1"
+                  max="10"
+                  placeholder="порожньо — 3 без пауз"
+                  title="Якщо задано — між запитами кожного потоку пауза «Затримка між сторінками». Для сайтів з лімітом частоти ставте 1."
+                />
+              </div>
             </div>
             <div class="form-group">
               <label
@@ -1668,6 +1680,64 @@
                 класу: <code>.name</code>, <code>.brand_name</code>,
                 <code>.url</code> і т.д.
               </p>
+            </div>
+            <!-- Попередній запит (сесія / CSRF) -->
+            <div
+              style="border-top: 1px solid var(--border); margin: 16px 0 12px"
+            ></div>
+            <div class="form-group">
+              <label
+                style="
+                  display: flex;
+                  align-items: center;
+                  gap: 8px;
+                  cursor: pointer;
+                  font-weight: 600;
+                "
+              >
+                <input type="checkbox" id="tf-pre-enabled" />
+                Попередній запит (сесія, CSRF-токен)
+              </label>
+              <p class="form-hint">
+                Перед основними запитами відкриває сторінку, бере з неї cookies
+                сесії та потрібні значення й підставляє їх як
+                <code>{{pre.назва}}</code> в URL, заголовки і тіло запитів.
+                Потрібно для форм, які без сесії відповідають 419 або 403.
+              </p>
+            </div>
+            <div
+              id="tf-pre-options"
+              style="display: none; padding-left: 16px"
+            >
+              <div class="form-group">
+                <label class="form-label">URL сторінки</label>
+                <input
+                  id="tf-pre-url"
+                  class="form-control"
+                  placeholder="https://site.com/ua/tracking"
+                />
+              </div>
+              <div class="form-group">
+                <label class="form-label"
+                  >Змінні
+                  <small style="color: var(--text-2)"
+                    >— одна на рядок</small
+                  ></label
+                >
+                <textarea
+                  id="tf-pre-vars"
+                  class="form-control"
+                  rows="3"
+                  style="font-family: monospace"
+                  placeholder="token | script[data-csrf] | data-csrf&#10;snapshot | div.status-page__wrap | wire:snapshot"
+                ></textarea>
+                <p class="form-hint">
+                  <code>назва | CSS-селектор | атрибут</code> — без атрибута
+                  береться текст елемента.
+                  <code>назва | re: регулярний вираз</code> — пошук у HTML
+                  сторінки, береться перша група в дужках.
+                </p>
+              </div>
             </div>
             <!-- Рекурсивний обхід -->
             <div
@@ -1822,6 +1892,155 @@
                   Ротація — кожен запуск і кожна повторна спроба бере наступний робочий зі списку.
                   VPN додаються в розділі «Проксі» → «+ VPN» або «Імпорт VPN Gate».
                 </p>
+                <label
+                  style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 8px"
+                >
+                  <input type="checkbox" id="tf-proxy-per-request" /> Новий проксі
+                  на <b>кожен запит</b> (а не раз на запуск)
+                </label>
+                <p class="form-hint">
+                  Обходить ліміт частоти сайту (напр. «не більше N запитів за хвилину
+                  з однієї IP»). Потрібен режим ротації та достатньо робочих проксі.
+                </p>
+              </div>
+            </div>
+
+            <!-- Підрахунок замовлень за день -->
+            <div
+              style="border-top: 1px solid var(--border); margin: 16px 0 12px"
+            ></div>
+            <div class="form-group">
+              <label
+                style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600"
+              >
+                <input type="checkbox" id="tf-oc-enabled" />
+                Режим: кількість замовлень за день (бінарний пошук)
+              </label>
+              <p class="form-hint">
+                Для сайтів з послідовними номерами замовлень. За кілька запитів
+                знаходить перший і останній номер доби й рахує
+                різницю. Універсальний: дата береться з HTML (селектор) або з JSON.
+                У цьому режимі звичайні селектори не потрібні.
+              </p>
+            </div>
+            <div id="tf-oc-options" style="display: none; padding-left: 16px">
+              <div class="form-group">
+                <label class="form-label">URL запиту статусу (з <code>{{orderId}}</code>)</label>
+                <input
+                  id="tf-oc-url"
+                  class="form-control"
+                  placeholder="https://site.com/ua/livewire/update"
+                />
+              </div>
+              <div class="form-row" style="display: flex; gap: 12px">
+                <div class="form-group" style="flex: 0 0 110px">
+                  <label class="form-label">Метод</label>
+                  <select id="tf-oc-method" class="form-control">
+                    <option>GET</option>
+                    <option>POST</option>
+                  </select>
+                </div>
+                <div class="form-group" style="flex: 1">
+                  <label class="form-label">Заголовки (JSON, необов'язково)</label>
+                  <input
+                    id="tf-oc-headers"
+                    class="form-control"
+                    placeholder='{"Referer":"https://site.com/ua/tracking"}'
+                  />
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label"
+                  >Тіло запиту (для POST; <code>{{orderId}}</code> і
+                  <code>{{pre.*}}</code>)</label
+                >
+                <textarea
+                  id="tf-oc-body"
+                  class="form-control"
+                  rows="3"
+                  style="font-family: monospace"
+                  placeholder='{"_token":"{{pre.token}}","components":[{"snapshot":"{{pre.snapshot}}","updates":{"orderId":"{{orderId}}"},"calls":[{"path":"","method":"submit","params":[]}]}]}'
+                ></textarea>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Витяг дати — виберіть один спосіб</label>
+                <div class="form-row" style="display: flex; gap: 12px">
+                  <input
+                    id="tf-oc-date-selector"
+                    class="form-control"
+                    style="flex: 2"
+                    placeholder="HTML: селектор дати, напр. .status-details-row:first-child > span"
+                  />
+                  <input
+                    id="tf-oc-date-attr"
+                    class="form-control"
+                    style="flex: 1"
+                    placeholder="атрибут (порожньо = текст)"
+                  />
+                </div>
+                <div class="form-row" style="display: flex; gap: 12px; margin-top: 8px">
+                  <input
+                    id="tf-oc-date-regex"
+                    class="form-control"
+                    style="flex: 1"
+                    placeholder="regex дати, напр. від\\s+([\\d.]+)"
+                  />
+                  <input
+                    id="tf-oc-date-json-path"
+                    class="form-control"
+                    style="flex: 1"
+                    placeholder="або JSON-шлях: order.created_at"
+                  />
+                </div>
+                <p class="form-hint">
+                  Для JSON-у-HTML (Livewire) вкажіть «JSON → HTML поле» вище
+                  (напр. <code>components.0.effects.html</code>) і далі HTML-селектор.
+                  Дата приймається як <code>дд.мм.рррр</code> або <code>рррр-мм-дд</code>.
+                </p>
+              </div>
+              <div class="form-row" style="display: flex; gap: 12px">
+                <div class="form-group" style="flex: 1">
+                  <label class="form-label">Ознака «не знайдено» (regex)</label>
+                  <input id="tf-oc-notfound" class="form-control" placeholder="не знайдено" />
+                </div>
+                <div class="form-group" style="flex: 1">
+                  <label class="form-label">Ознака ліміту частоти (regex, 1-ша група — секунди)</label>
+                  <input id="tf-oc-ratelimit" class="form-control" placeholder="Зачекайте\\s+(\\d+)" />
+                </div>
+              </div>
+              <div class="form-row" style="display: flex; gap: 12px">
+                <div class="form-group" style="flex: 1">
+                  <label class="form-label">Стартовий номер (anchor)</label>
+                  <input id="tf-oc-anchor" type="number" class="form-control" placeholder="618083101" />
+                </div>
+                <div class="form-group" style="flex: 1">
+                  <label class="form-label">Нижня межа пошуку (minId)</label>
+                  <input id="tf-oc-minid" type="number" class="form-control" placeholder="необов'язково" />
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Дати (через кому)</label>
+                <input
+                  id="tf-oc-dates"
+                  class="form-control"
+                  placeholder="today, yesterday, 28.11.2026"
+                  value="today"
+                />
+                <p class="form-hint">
+                  <code>today</code>, <code>yesterday</code> або конкретні дати
+                  <code>дд.мм.рррр</code>. Міжзапитний інтервал — поле «Затримка між
+                  сторінками», обмеження запитів — «maxProbes».
+                </p>
+              </div>
+              <div class="form-row" style="display: flex; gap: 12px">
+                <div class="form-group" style="flex: 1">
+                  <label class="form-label">Ліміт запитів на прогін (maxProbes)</label>
+                  <input id="tf-oc-max-probes" type="number" class="form-control" value="400" min="10" max="5000" />
+                </div>
+                <div class="form-group" style="flex: 1">
+                  <label class="form-label">Обхід дірок (nudgeSpan)</label>
+                  <input id="tf-oc-nudge" type="number" class="form-control" value="8" min="1" max="100" />
+                </div>
               </div>
             </div>
 

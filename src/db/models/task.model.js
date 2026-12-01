@@ -195,6 +195,8 @@ const taskSchema = new mongoose.Schema(
     proxy: {
       enabled: { type: Boolean, default: false },
       rotate: { type: Boolean, default: true },
+      perRequest: { type: Boolean, default: false }, // брати наступний проксі на кожен запит
+
       // Пул ротації: 'all' — проксі й VPN, 'proxy' — лише проксі, 'vpn' — лише VPN
       pool: { type: String, enum: ["all", "proxy", "vpn"], default: "all" },
       proxyId: { type: mongoose.Schema.Types.ObjectId, ref: "Proxy" },
@@ -206,12 +208,45 @@ const taskSchema = new mongoose.Schema(
       delay: { type: Number, default: 1000 },
       followDelay: { type: Number, default: 0 },
       detailConcurrency: { type: Number, default: 3 },
+      // Потоків для списку запитів (null — REQUEST_CONCURRENCY без пауз); задано — пауза delay між запитами потоку
+      requestConcurrency: { type: Number, default: null },
       headers: { type: Map, of: String, default: () => new Map() },
       cookies: { type: String },
       antiBot: { type: Boolean, default: true },
       ajaxHeader: { type: Boolean, default: false },
       jsonHtmlField: { type: String, default: null },
       jsonPath: { type: String, default: null },
+      // Попередній запит (сесія / CSRF): GET url → cookies + змінні {{pre.назва}} для запитів
+      preRequest: {
+        enabled: { type: Boolean, default: true },
+        url: { type: String, default: null },
+        vars: { type: mongoose.Schema.Types.Mixed, default: [] }, // [{ name, selector, attr, regex }]
+      },
+      // Підрахунок замовлень за день (бінарний пошук меж дня) — order-counter.service.js
+      orderCount: {
+        enabled:          { type: Boolean, default: false },
+        url:              { type: String, default: null },
+        method:           { type: String, enum: ["GET", "POST"], default: "GET" },
+        orderIdVar:       { type: String, default: "orderId" }, // плейсхолдер {{orderId}}
+        headers:          { type: Map, of: String, default: () => new Map() },
+        body: {
+          format: { type: String, enum: ["json", "form", "raw"], default: "json" },
+          data:   { type: mongoose.Schema.Types.Mixed, default: null },
+        },
+        jsonHtmlField:    { type: String, default: null }, // розгорнути HTML із JSON (Livewire)
+        dateSelector:     { type: String, default: null },
+        dateAttr:         { type: String, default: null },
+        dateRegex:        { type: String, default: null },
+        dateJsonPath:     { type: String, default: null }, // витяг дати з JSON-відповіді
+        notFoundPattern:  { type: String, default: null },
+        rateLimitPattern: { type: String, default: null }, // 1-ша група — секунди очікування
+        rateLimitRetries: { type: Number, default: 5 },
+        anchorId:         { type: String, default: null }, // стартовий відомий номер
+        minId:            { type: String, default: null },
+        nudgeSpan:        { type: Number, default: 8 },
+        maxProbes:        { type: Number, default: 400 },
+        dates:            { type: [String], default: ["today"] }, // today|yesterday|dd.mm.yyyy
+      },
       method: { type: String, enum: ["GET", "POST"], default: "GET" },
       body: {
         format: {

@@ -25,6 +25,48 @@ const fieldSchema = Joi.object({
   subSelectors: Joi.any().default({}),
 });
 
+// Попередній запит (сесія / CSRF-токен) — див. core/parser/pre-request.js
+const preRequestSchema = Joi.object({
+  enabled: Joi.boolean().default(true),
+  url: Joi.string().uri().allow("", null).default(null),
+  vars: Joi.array().items(Joi.object({
+    name:     Joi.string().pattern(/^[\p{L}\p{N}_-]+$/u).max(50).required(),
+    selector: Joi.string().allow("", null).default(null),
+    attr:     Joi.string().allow("", null).default(null),
+    regex:    Joi.string().allow("", null).default(null),
+  }).or("selector", "regex")).max(20).default([]),
+}).default({});
+
+// Підрахунок кількості замовлень за день — бінарним пошуком меж дня (order-counter.service.js)
+const orderCountSchema = Joi.object({
+  enabled:   Joi.boolean().default(false),
+  url:       Joi.string().uri().allow("", null).default(null),
+  method:    Joi.string().valid("GET", "POST").default("GET"),
+  orderIdVar: Joi.string().pattern(/^[\w-]+$/).max(50).default("orderId"),
+  headers:   Joi.object().pattern(Joi.string(), Joi.string()).default({}),
+  body: Joi.object({
+    format: Joi.string().valid("json", "form", "raw").default("json"),
+    data: Joi.alternatives(Joi.string(), Joi.object()).allow(null).default(null),
+  }).default({}),
+  // Витяг дати: HTML (селектор+атрибут+regex) або JSON (шлях); jsonHtmlField — розгорнути HTML із JSON
+  jsonHtmlField: Joi.string().allow("", null).default(null),
+  dateSelector:  Joi.string().allow("", null).default(null),
+  dateAttr:      Joi.string().allow("", null).default(null),
+  dateRegex:     Joi.string().allow("", null).default(null),
+  dateJsonPath:  Joi.string().allow("", null).default(null),
+  // Ознаки «не знайдено» та ліміту частоти (regex по тексту відповіді; у ліміті 1-ша група — секунди)
+  notFoundPattern:  Joi.string().allow("", null).default(null),
+  rateLimitPattern: Joi.string().allow("", null).default(null),
+  rateLimitRetries: Joi.number().integer().min(0).max(20).default(5),
+  // Діапазон пошуку
+  anchorId: Joi.alternatives(Joi.number().integer().min(1), Joi.string().pattern(/^\d+$/)).allow(null).default(null),
+  minId:    Joi.alternatives(Joi.number().integer().min(1), Joi.string().pattern(/^\d+$/)).allow(null).default(null),
+  nudgeSpan: Joi.number().integer().min(1).max(100).default(8),
+  maxProbes: Joi.number().integer().min(10).max(5000).default(400),
+  // Дати: 'today' | 'yesterday' | 'dd.mm.yyyy'
+  dates: Joi.array().items(Joi.string().max(20)).default(["today"]),
+}).default({});
+
 const paginationSchema = Joi.object({
   enabled: Joi.boolean().default(false),
   type: Joi.string()
@@ -61,25 +103,19 @@ const createTaskSchema = Joi.object({
   engine: Joi.string().valid("static", "dynamic").default("static"),
   requests: Joi.array().items(requestSchema).default([]),
 
+  // У режимі підрахунку замовлень (options.orderCount.enabled) селектори не потрібні —
+  // тому required знято, а обов'язковість item/fields перевіряється нижче через .custom().
   selectors: Joi.object({
-    item: Joi.string()
-      .required()
-      .messages({
-        "any.required": "selectors.item is required (container CSS selector)",
-      }),
+    item: Joi.string().allow("", null).default(null),
     fields: Joi.object()
       .pattern(Joi.string().max(100), fieldSchema)
-      .min(1)
-      .required()
-      .messages({
-        "any.required": "selectors.fields must have at least one field",
-      }),
+      .default({}),
     linkSelector: Joi.string().allow("", null).default(null),
     detailFields: Joi.object()
       .pattern(Joi.string().max(100), fieldSchema)
       .default({}),
     keyField: Joi.string().allow("", null).default(null),
-  }).required(),
+  }).default({}),
 
   pagination: paginationSchema.default({}),
 
@@ -95,6 +131,7 @@ const createTaskSchema = Joi.object({
   proxy: Joi.object({
     enabled: Joi.boolean().default(false),
     rotate: Joi.boolean().default(true),
+    perRequest: Joi.boolean().default(false),
     pool: Joi.string().valid("all", "proxy", "vpn").default("all"),
     proxyId: Joi.string().hex().length(24).allow(null),
   }).default({}),
@@ -105,12 +142,16 @@ const createTaskSchema = Joi.object({
     delay: Joi.number().integer().min(0).max(30000).default(1000),
     followDelay: Joi.number().integer().min(0).max(30000).default(0),
     detailConcurrency: Joi.number().integer().min(1).max(20).default(3),
+    // Потоків для списку запитів; задано — між запитами потоку пауза delay…2×delay
+    requestConcurrency: Joi.number().integer().min(1).max(10).allow(null).default(null),
     headers: Joi.object().pattern(Joi.string(), Joi.string()).default({}),
     cookies: Joi.string().allow("", null),
     antiBot: Joi.boolean().default(true),
     ajaxHeader: Joi.boolean().default(false),
     jsonHtmlField: Joi.string().allow("", null).default(null),
     jsonPath: Joi.string().allow("", null).default(null),
+    preRequest: preRequestSchema,
+    orderCount: orderCountSchema,
     crawl: Joi.object({
       enabled: Joi.boolean().default(false),
       selector: Joi.string().allow("", null).default("a[href]"),
@@ -145,7 +186,24 @@ const createTaskSchema = Joi.object({
   })).default([]),
 
   tags: Joi.array().items(Joi.string().max(50)).default([]),
-});
+})
+  // Поза режимом підрахунку замовлень селектор контейнера й хоча б одне поле — обов'язкові.
+  .custom((value, helpers) => {
+    if (value?.options?.orderCount?.enabled) {
+      if (!value.options.orderCount.url) {
+        return helpers.message("options.orderCount.url is required when orderCount.enabled");
+      }
+      return value;
+    }
+    if (!value?.selectors?.item) {
+      return helpers.message("selectors.item is required (container CSS selector)");
+    }
+    const fields = value.selectors.fields || {};
+    if (!Object.keys(fields).length) {
+      return helpers.message("selectors.fields must have at least one field");
+    }
+    return value;
+  }, "selectors-required-unless-orderCount");
 
 const updateTaskSchema = createTaskSchema.fork(
   ["name", "url", "selectors"],
@@ -193,6 +251,7 @@ const previewSchema = Joi.object({
     timeout: Joi.number().integer().min(1000).max(60000).default(20000),
     jsonHtmlField: Joi.string().allow("", null).default(null),
     jsonPath: Joi.string().allow("", null).default(null),
+    preRequest: preRequestSchema,
   }).default({}),
 });
 
