@@ -54,13 +54,22 @@ const buildProxyAgent = (proxy) => {
     proxyAgentCache.delete(proxyAgentCache.keys().next().value);
   }
 
-  let agent;
-  if (protocol.startsWith('socks')) agent = new SocksProxyAgent(proxyUrl);
-  else if (protocol === 'https') agent = new HttpsProxyAgent(proxyUrl);
-  else agent = new HttpProxyAgent(proxyUrl);
+  // Агент треба добирати під СХЕМУ ЦІЛІ, а не під протокол проксі: для HTTPS-цілі
+  // через HTTP-проксі потрібен HttpsProxyAgent (CONNECT-тунель), інакше проксі
+  // відповідає 400. Тож будуємо обидва й віддаємо axios як httpAgent+httpsAgent.
+  let agents;
+  if (scheme.startsWith('socks')) {
+    const a = new SocksProxyAgent(proxyUrl); // socks тунелює обидві схеми
+    agents = { httpAgent: a, httpsAgent: a };
+  } else {
+    agents = {
+      httpAgent:  new HttpProxyAgent(proxyUrl),
+      httpsAgent: new HttpsProxyAgent(proxyUrl),
+    };
+  }
 
-  proxyAgentCache.set(proxyUrl, agent);
-  return agent;
+  proxyAgentCache.set(proxyUrl, agents);
+  return agents;
 };
 
 /**
@@ -137,7 +146,7 @@ const fetchPage = async (url, options = {}) => {
     ? buildHeaders({ ...headers, ...extraHeaders })
     : { ...headers, ...extraHeaders };
 
-  const agent = buildProxyAgent(proxy);
+  const agents = buildProxyAgent(proxy);
   const axiosConfig = {
     method: method.toLowerCase(),
     timeout,
@@ -150,9 +159,9 @@ const fetchPage = async (url, options = {}) => {
     ...(payload !== undefined ? { data: payload } : {}),
   };
 
-  if (agent) {
-    axiosConfig.httpAgent  = agent;
-    axiosConfig.httpsAgent = agent;
+  if (agents) {
+    axiosConfig.httpAgent  = agents.httpAgent;
+    axiosConfig.httpsAgent = agents.httpsAgent;
     // Force socket destruction on timeout (proxy agents ignore axios timeout)
     axiosConfig.transport = undefined;
   } else {
