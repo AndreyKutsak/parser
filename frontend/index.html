@@ -1914,23 +1914,40 @@
                 style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600"
               >
                 <input type="checkbox" id="tf-oc-enabled" />
-                Режим: кількість замовлень за день (бінарний пошук)
+                Рахувати замовлення конкурента за день
               </label>
               <p class="form-hint">
-                Для сайтів з послідовними номерами замовлень. За кілька запитів
-                знаходить перший і останній номер доби й рахує
-                різницю. Універсальний: дата береться з HTML (селектор) або з JSON.
-                У цьому режимі звичайні селектори не потрібні.
+                Працює для сайтів, де номери замовлень ідуть підряд. Парсер кількома
+                запитами знаходить перший і останній номер за добу й рахує різницю —
+                без тисяч запитів. Звичайні селектори тут не потрібні.
               </p>
             </div>
             <div id="tf-oc-options" style="display: none; padding-left: 16px">
-              <div class="form-group">
-                <label class="form-label">URL запиту статусу (з <code>{{orderId}}</code>)</label>
+              <div class="form-callout">
+                <div class="fc-title">Щоб налаштувати, потрібні три речі</div>
+                <ol>
+                  <li>Адреса, за якою сайт показує статус одного замовлення.</li>
+                  <li>Де у відповіді видно дату замовлення.</li>
+                  <li>Будь-який відомий недавній номер — звідки почати пошук.</li>
+                </ol>
+                <div class="fc-actions">
+                  <button type="button" class="btn btn-sm btn-primary" id="tf-oc-preset">
+                    Заповнити приклад для service-market.com.ua
+                  </button>
+                </div>
+              </div>
+
+              <div class="form-group form-step">
+                <label class="form-label" data-step="1">Адреса запиту статусу замовлення</label>
                 <input
                   id="tf-oc-url"
                   class="form-control"
-                  placeholder="https://site.com/ua/livewire/update"
+                  placeholder="https://сайт/ua/livewire/update"
                 />
+                <p class="form-hint">
+                  Куди надсилати запит про одне замовлення. Номер підставляється
+                  замість <code>{{orderId}}</code> — у адресі або в тілі запиту.
+                </p>
               </div>
               <div class="form-row" style="display: flex; gap: 12px">
                 <div class="form-group" style="flex: 0 0 110px">
@@ -1941,35 +1958,43 @@
                   </select>
                 </div>
                 <div class="form-group" style="flex: 1">
-                  <label class="form-label">Заголовки (JSON, необов'язково)</label>
+                  <label class="form-label">Заголовки запиту</label>
                   <input
                     id="tf-oc-headers"
                     class="form-control"
-                    placeholder='{"Referer":"https://site.com/ua/tracking"}'
+                    placeholder='{"Referer":"https://сайт/ua/tracking"}'
                   />
+                  <p class="form-hint">Необов'язково. У форматі JSON.</p>
                 </div>
               </div>
               <div class="form-group">
-                <label class="form-label"
-                  >Тіло запиту (для POST; <code>{{orderId}}</code> і
-                  <code>{{pre.*}}</code>)</label
-                >
+                <label class="form-label">Тіло запиту (лише для POST)</label>
                 <textarea
                   id="tf-oc-body"
                   class="form-control"
                   rows="3"
                   style="font-family: monospace"
-                  placeholder='{"_token":"{{pre.token}}","components":[{"snapshot":"{{pre.snapshot}}","updates":{"orderId":"{{orderId}}"},"calls":[{"path":"","method":"submit","params":[]}]}]}'
+                  placeholder='{"orderId":"{{orderId}}"}'
                 ></textarea>
+                <p class="form-hint">
+                  Використовуйте <code>{{orderId}}</code> для номера, а
+                  <code>{{pre.назва}}</code> — для значень із «Попереднього запиту»
+                  (сесія, токен).
+                </p>
               </div>
-              <div class="form-group">
-                <label class="form-label">Витяг дати — виберіть один спосіб</label>
+
+              <div class="form-group form-step">
+                <label class="form-label" data-step="2">Звідки брати дату замовлення</label>
+                <p class="form-hint" style="margin-top: 0; margin-bottom: 8px">
+                  Заповніть <b>або</b> поля HTML, <b>або</b> шлях у JSON — залежно
+                  від того, що повертає сайт.
+                </p>
                 <div class="form-row" style="display: flex; gap: 12px">
                   <input
                     id="tf-oc-date-selector"
                     class="form-control"
                     style="flex: 2"
-                    placeholder="HTML: селектор дати, напр. .status-details-row:first-child > span"
+                    placeholder="HTML: селектор елемента з датою"
                   />
                   <input
                     id="tf-oc-date-attr"
@@ -1983,65 +2008,85 @@
                     id="tf-oc-date-regex"
                     class="form-control"
                     style="flex: 1"
-                    placeholder="regex дати, напр. від\\s+([\\d.]+)"
+                    placeholder="regex, щоб лишити лише дату"
                   />
                   <input
                     id="tf-oc-date-json-path"
                     class="form-control"
                     style="flex: 1"
-                    placeholder="або JSON-шлях: order.created_at"
+                    placeholder="або шлях у JSON: order.created_at"
                   />
                 </div>
                 <p class="form-hint">
-                  Для JSON-у-HTML (Livewire) вкажіть «JSON → HTML поле» вище
-                  (напр. <code>components.0.effects.html</code>) і далі HTML-селектор.
-                  Дата приймається як <code>дд.мм.рррр</code> або <code>рррр-мм-дд</code>.
+                  Дата приймається як <code>дд.мм.рррр</code> або
+                  <code>рррр-мм-дд</code>. Якщо дата всередині HTML, захованого в
+                  JSON (Livewire) — заповніть «JSON → HTML поле» вище й далі
+                  HTML-селектор.
                 </p>
               </div>
-              <div class="form-row" style="display: flex; gap: 12px">
-                <div class="form-group" style="flex: 1">
-                  <label class="form-label">Ознака «не знайдено» (regex)</label>
-                  <input id="tf-oc-notfound" class="form-control" placeholder="не знайдено" />
-                </div>
-                <div class="form-group" style="flex: 1">
-                  <label class="form-label">Ознака ліміту частоти (regex, 1-ша група — секунди)</label>
-                  <input id="tf-oc-ratelimit" class="form-control" placeholder="Зачекайте\\s+(\\d+)" />
-                </div>
+
+              <div class="form-group form-step">
+                <label class="form-label" data-step="3">З якого номера почати пошук</label>
+                <input id="tf-oc-anchor" type="number" class="form-control" placeholder="напр. 618083101" />
+                <p class="form-hint">
+                  Будь-яке реальне, бажано недавнє, замовлення. Від нього пошук
+                  знаходить межі потрібного дня.
+                </p>
               </div>
-              <div class="form-row" style="display: flex; gap: 12px">
-                <div class="form-group" style="flex: 1">
-                  <label class="form-label">Стартовий номер (anchor)</label>
-                  <input id="tf-oc-anchor" type="number" class="form-control" placeholder="618083101" />
-                </div>
-                <div class="form-group" style="flex: 1">
-                  <label class="form-label">Нижня межа пошуку (minId)</label>
-                  <input id="tf-oc-minid" type="number" class="form-control" placeholder="необов'язково" />
-                </div>
-              </div>
+
               <div class="form-group">
-                <label class="form-label">Дати (через кому)</label>
+                <label class="form-label">Які дати порахувати</label>
                 <input
                   id="tf-oc-dates"
                   class="form-control"
                   placeholder="today, yesterday, 28.11.2026"
-                  value="today"
+                  value="yesterday"
                 />
                 <p class="form-hint">
-                  <code>today</code>, <code>yesterday</code> або конкретні дати
-                  <code>дд.мм.рррр</code>. Міжзапитний інтервал — поле «Затримка між
-                  сторінками», обмеження запитів — «maxProbes».
+                  Через кому: <code>today</code> (сьогодні),
+                  <code>yesterday</code> (вчора) або конкретні дати
+                  <code>дд.мм.рррр</code>. Пауза між запитами — поле «Затримка між
+                  сторінками» вище.
                 </p>
               </div>
-              <div class="form-row" style="display: flex; gap: 12px">
-                <div class="form-group" style="flex: 1">
-                  <label class="form-label">Ліміт запитів на прогін (maxProbes)</label>
-                  <input id="tf-oc-max-probes" type="number" class="form-control" value="400" min="10" max="5000" />
+
+              <details class="form-advanced">
+                <summary>Додаткові налаштування</summary>
+                <div class="form-advanced-body">
+                  <div class="form-row" style="display: flex; gap: 12px">
+                    <div class="form-group" style="flex: 1">
+                      <label class="form-label">Текст «замовлення не знайдено»</label>
+                      <input id="tf-oc-notfound" class="form-control" placeholder="не знайдено" />
+                      <p class="form-hint">Фраза у відповіді, коли такого номера немає (regex).</p>
+                    </div>
+                    <div class="form-group" style="flex: 1">
+                      <label class="form-label">Текст «зачекайте N секунд»</label>
+                      <input id="tf-oc-ratelimit" class="form-control" placeholder="Зачекайте\\s+(\\d+)" />
+                      <p class="form-hint">
+                        Коли сайт просить зачекати. У дужках — місце числа секунд;
+                        парсер стільки й чекає.
+                      </p>
+                    </div>
+                  </div>
+                  <div class="form-row" style="display: flex; gap: 12px">
+                    <div class="form-group" style="flex: 1">
+                      <label class="form-label">Нижня межа номерів</label>
+                      <input id="tf-oc-minid" type="number" class="form-control" placeholder="необов'язково" />
+                      <p class="form-hint">Пошук і так сам тримається біля реальних даних.</p>
+                    </div>
+                    <div class="form-group" style="flex: 1">
+                      <label class="form-label">Межа запитів на один прогін</label>
+                      <input id="tf-oc-max-probes" type="number" class="form-control" value="400" min="10" max="5000" />
+                      <p class="form-hint">Запобіжник: більше — зупинка з частковим результатом.</p>
+                    </div>
+                    <div class="form-group" style="flex: 1">
+                      <label class="form-label">Обхід пропусків</label>
+                      <input id="tf-oc-nudge" type="number" class="form-control" value="8" min="1" max="100" />
+                      <p class="form-hint">Скільки сусідніх номерів перевіряти, якщо номер скасовано.</p>
+                    </div>
+                  </div>
                 </div>
-                <div class="form-group" style="flex: 1">
-                  <label class="form-label">Обхід дірок (nudgeSpan)</label>
-                  <input id="tf-oc-nudge" type="number" class="form-control" value="8" min="1" max="100" />
-                </div>
-              </div>
+              </details>
             </div>
 
             <!-- Webhook для сповіщень -->
