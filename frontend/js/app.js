@@ -3999,6 +3999,15 @@ const fillServiceMarketPreset = () => {
   document.getElementById("tf-oc-anchor")?.focus();
 };
 
+// Повне налаштування підрахунку замовлень одним кліком із вкладки «Основне»:
+// вмикає розширений режим (щоб відкрити вкладку «Деталі»), переходить на неї
+// й заповнює пресет service-market (сесія/CSRF + режим підрахунку).
+const startOrderCountQuickstart = () => {
+  document.querySelector("[data-task-mode='advanced']")?.click();
+  document.querySelector("[data-tab='details'][data-tab-group='task']")?.click();
+  fillServiceMarketPreset();
+};
+
 // Збирає конфіг режиму підрахунку замовлень за день із форми.
 const readOrderCount = () => {
   const g = (id) => document.getElementById(id)?.value?.trim() || "";
@@ -4605,6 +4614,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   document
     .getElementById("tf-oc-preset")
     ?.addEventListener("click", fillServiceMarketPreset);
+  document
+    .getElementById("tf-oc-quickstart")
+    ?.addEventListener("click", startOrderCountQuickstart);
   document
     .getElementById("tf-notification-enabled")
     ?.addEventListener("change", (e) => {
