@@ -50,15 +50,16 @@ class TaskRepository {
   async findByDomain(domain) {
     const re = new RegExp(domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     return Task.find({
-      $or: [{ url: re }, { 'requests.url': re }],
+      // Задача підрахунку замовлень не має url/requests — її адреса в options.orderCount.url
+      $or: [{ url: re }, { 'requests.url': re }, { 'options.orderCount.url': re }],
     }).lean();
   }
 
   async getAllDomains() {
-    const tasks = await Task.find({}, { url: 1, requests: 1, name: 1 }).lean();
+    const tasks = await Task.find({}, { url: 1, requests: 1, name: 1, 'options.orderCount.url': 1 }).lean();
     const domainMap = new Map();
     for (const t of tasks) {
-      const urls = [t.url, ...(t.requests || []).map((r) => r.url)].filter(Boolean);
+      const urls = [...new Set([t.url, ...(t.requests || []).map((r) => r.url), t.options?.orderCount?.url].filter(Boolean))];
       for (const u of urls) {
         try {
           const host = new URL(u).hostname;
