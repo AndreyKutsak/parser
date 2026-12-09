@@ -246,6 +246,7 @@ const taskSchema = new mongoose.Schema(
         nudgeSpan:        { type: Number, default: 8 },
         maxProbes:        { type: Number, default: 400 },
         dates:            { type: [String], default: ["today"] }, // today|yesterday|dd.mm.yyyy
+        collectDetails:   { type: Boolean, default: false }, // рядок на кожне замовлення (поля — selectors.fields)
       },
       method: { type: String, enum: ["GET", "POST"], default: "GET" },
       body: {
