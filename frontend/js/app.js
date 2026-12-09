@@ -4074,8 +4074,9 @@ const importProxies = async () => {
       username,
       password,
     });
-    const skippedMsg = result.skipped ? `, пропущено дублів: ${result.skipped}` : "";
-    UI.toast(`Імпортовано ${result.imported} проксі${skippedMsg}`, "success");
+    const updatedMsg = result.updated ? `, дописано логін/пароль: ${result.updated}` : "";
+    const skippedMsg = result.skipped ? `, пропущено (дублі або невірний формат): ${result.skipped}` : "";
+    UI.toast(`Імпортовано ${result.imported} проксі${updatedMsg}${skippedMsg}`, "success");
     document.getElementById("proxy-modal").classList.remove("open");
     loadProxies();
   } catch (err) {
