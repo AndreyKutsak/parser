@@ -1048,6 +1048,9 @@ const openTaskModal = (task = null) => {
     f("tf-oc-max-probes", oc.maxProbes ?? 400);
     f("tf-oc-nudge", oc.nudgeSpan ?? 8);
     document.getElementById("tf-oc-details").checked = !!oc.collectDetails;
+    f("tf-oc-item-fields", Array.isArray(oc.itemFields) ? oc.itemFields.join(", ") : "");
+    f("tf-oc-pause-min", oc.pauseMin ?? "");
+    f("tf-oc-pause-max", oc.pauseMax ?? "");
   }
   document.getElementById("tf-crawl-enabled").checked =
     task?.options?.crawl?.enabled || false;
@@ -4043,6 +4046,9 @@ const readOrderCount = () => {
     maxProbes: parseInt(g("tf-oc-max-probes")) || 400,
     dates: dates.length ? dates : ["today"],
     collectDetails: !!document.getElementById("tf-oc-details")?.checked,
+    itemFields: g("tf-oc-item-fields").split(",").map((s) => s.trim()).filter(Boolean),
+    pauseMin: g("tf-oc-pause-min") !== "" ? Number(g("tf-oc-pause-min")) : null,
+    pauseMax: g("tf-oc-pause-max") !== "" ? Number(g("tf-oc-pause-max")) : null,
   };
 };
 
