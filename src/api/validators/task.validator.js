@@ -72,6 +72,10 @@ const orderCountSchema = Joi.object({
   itemFields: Joi.array().items(Joi.string().max(100)).default([]),
   // Пауза між запитами підрахунку, секунди: випадково від pauseMin до pauseMax (до 1 год).
   // Не задано — використовується options.delay
+  // range — пошук меж доби і підрахунок; sequential — обхід вгору від lastOrderId до кінця існуючих
+  mode: Joi.string().valid("range", "sequential").default("range"),
+  // sequential: номер, після якого почати; після прогону — останнє збережене замовлення
+  lastOrderId: Joi.alternatives(Joi.number().integer().min(0), Joi.string().pattern(/^\d+$/)).allow(null, "").default(null),
   pauseMin: Joi.number().min(0).max(3600).allow(null).default(null),
   pauseMax: Joi.number().min(0).max(3600).allow(null).default(null),
 }).default({});

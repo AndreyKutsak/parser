@@ -2042,7 +2042,26 @@
                 </p>
               </div>
 
-              <div class="form-group form-step">
+              <div class="form-group">
+                <label class="form-label" for="tf-oc-mode">Режим</label>
+                <select id="tf-oc-mode" class="form-control">
+                  <option value="sequential">Обхід підряд: від номера і далі, наступний запуск продовжує</option>
+                  <option value="range">Підрахунок за день: пошук меж доби</option>
+                </select>
+              </div>
+
+              <div class="form-group oc-seq-only">
+                <label class="form-label" for="tf-oc-last-id">Після якого замовлення почати</label>
+                <input id="tf-oc-last-id" type="number" class="form-control" placeholder="напр. 618085615" />
+                <p class="form-hint">
+                  Парсер перевіряє наступні номери по черзі й одразу зберігає кожне замовлення. Після
+                  запуску тут стоїть останнє отримане замовлення — наступний запуск продовжить з нього.
+                  Обхід закінчується, коли стільки номерів поспіль не знайдено, скільки вказано в
+                  «Обхід пропусків» (розширені налаштування).
+                </p>
+              </div>
+
+              <div class="form-group form-step oc-range-only">
                 <label class="form-label" data-step="3">З якого номера почати пошук</label>
                 <input id="tf-oc-anchor" type="number" class="form-control" placeholder="напр. 618083101" />
                 <p class="form-hint">
@@ -2051,7 +2070,7 @@
                 </p>
               </div>
 
-              <div class="form-group">
+              <div class="form-group oc-range-only">
                 <label class="form-label">Які дати порахувати</label>
                 <input
                   id="tf-oc-dates"
@@ -2081,7 +2100,7 @@
                 сторінками» вище.
               </p>
 
-              <div class="form-group">
+              <div class="form-group oc-range-only">
                 <label style="display: flex; align-items: center; gap: 6px; cursor: pointer">
                   <input type="checkbox" id="tf-oc-details" /> Зберігати інформацію про кожне замовлення
                 </label>
@@ -2090,7 +2109,10 @@
                   Які дані брати — задається в полях завдання (селектори застосовуються до сторінки
                   замовлення). Це один запит на замовлення, тож прогін триває довше.
                 </p>
-                <label class="form-label" for="tf-oc-item-fields" style="margin-top: 8px">Поля товару — рядок на кожен товар</label>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="tf-oc-item-fields">Поля товару — рядок на кожен товар</label>
                 <input id="tf-oc-item-fields" class="form-control" placeholder="Код, Товар, Кількість, Посилання" />
                 <p class="form-hint">
                   Назви полів зі списком товарів (з позначкою «усі збіги»), через кому. Кожен товар

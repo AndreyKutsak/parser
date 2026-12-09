@@ -248,6 +248,8 @@ const taskSchema = new mongoose.Schema(
         dates:            { type: [String], default: ["today"] }, // today|yesterday|dd.mm.yyyy
         collectDetails:   { type: Boolean, default: false }, // рядок на кожне замовлення (поля — selectors.fields)
         itemFields:       { type: [String], default: [] },   // поля товару → рядок на кожен товар
+        mode:             { type: String, enum: ["range", "sequential"], default: "range" },
+        lastOrderId:      { type: String, default: null },   // sequential: останнє збережене замовлення
         pauseMin:         { type: Number, default: null },   // пауза між запитами, с (випадково min…max)
         pauseMax:         { type: Number, default: null },
       },
