@@ -33,6 +33,86 @@ const logger = require("../../utils/logger");
 
 const badRequest = (msg) => Object.assign(new Error(msg), { statusCode: 400 });
 
+const PROXY_PROTOCOLS = ["http", "https", "socks4", "socks5"];
+const safeDecode = (s) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+/**
+ * Розбирає один рядок списку проксі. Підтримує:
+ *   host:port
+ *   host:port:user:pass            (пароль може містити «:»)
+ *   user:pass@host:port
+ *   proto://host:port
+ *   proto://user:pass@host:port    (логін/пароль у URL-кодуванні декодуються)
+ * Логін/пароль/протокол із рядка мають пріоритет над значеннями «за замовчуванням» з форми;
+ * порожні значення з форми нічого не перетирають.
+ * @returns {{protocol,host,port,username?,password?}|null}
+ */
+const parseProxyLine = (rawLine, defaults = {}) => {
+  const line = String(rawLine || "").trim();
+  if (!line || line.startsWith("#")) return null;
+
+  const defProtocol = PROXY_PROTOCOLS.includes(String(defaults.protocol || "").toLowerCase())
+    ? String(defaults.protocol).toLowerCase()
+    : "http";
+  const defUser = String(defaults.username || "").trim();
+  const defPass = String(defaults.password || "");
+
+  let protocol = defProtocol;
+  let rest = line;
+  const scheme = /^([a-z0-9]+):\/\//i.exec(line);
+  if (scheme) {
+    protocol = scheme[1].toLowerCase();
+    if (protocol === "socks") protocol = "socks5";
+    if (!PROXY_PROTOCOLS.includes(protocol)) return null;
+    rest = line.slice(scheme[0].length).replace(/\/+$/, "");
+  }
+
+  let host, portStr, username, password;
+  const at = rest.lastIndexOf("@");
+  if (at !== -1) {
+    // user:pass@host:port — пароль може містити «@» чи «:», тому ділимо по останньому «@» і першому «:»
+    const cred = rest.slice(0, at);
+    const hp = rest.slice(at + 1).split(":");
+    if (hp.length !== 2) return null;
+    [host, portStr] = hp;
+    const c = cred.indexOf(":");
+    username = c === -1 ? cred : cred.slice(0, c);
+    password = c === -1 ? "" : cred.slice(c + 1);
+    if (scheme) {
+      username = safeDecode(username);
+      password = safeDecode(password);
+    }
+  } else {
+    const parts = rest.split(":");
+    if (parts.length < 2 || parts.length === 3) return null;
+    [host, portStr] = parts;
+    if (parts.length >= 4) {
+      username = parts[2];
+      password = parts.slice(3).join(":");
+    }
+  }
+
+  host = String(host || "").trim();
+  const port = Number(String(portStr || "").trim());
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+  username = (username || "").trim() || defUser;
+  password = username === defUser && !(password || "") ? defPass : password || "";
+
+  const out = { protocol, host, port };
+  if (username) {
+    out.username = username;
+    out.password = password;
+  }
+  return out;
+};
+
 /** Тип конфігу за вмістом: WireGuard має [Interface], OpenVPN — remote / <ca>. */
 const detectVpnType = (config, fallback) =>
   /^\s*\[Interface\]/im.test(config) ? "wireguard"
@@ -319,15 +399,30 @@ class ProxyManager {
     // Точний дедуп проти вже наявних у БД (host+port+protocol+username)
     const { items: existing } = await proxyRepo.findAll({ limit: 100000 });
     const existingKeys = new Set(existing.map((p) => this._proxyKey(p)));
-    const toCreate = parsed.filter((p) => !existingKeys.has(this._proxyKey(p)));
-    skipped += parsed.length - toCreate.length;
+    // Проксі, що вже є в БД без логіна (напр. імпортовані раніше, коли логін губився), — дописуємо їм
+    // логін/пароль замість створення дубля.
+    const noAuthByKey = new Map(
+      existing.filter((p) => !p.username && p.kind !== "vpn").map((p) => [this._proxyKey(p), p]),
+    );
+    const toCreate = [];
+    let updated = 0;
+    for (const p of parsed) {
+      if (existingKeys.has(this._proxyKey(p))) continue;
+      const bare = p.username && noAuthByKey.get(this._proxyKey({ ...p, username: "" }));
+      if (bare) {
+        await proxyRepo.update(bare._id, { username: p.username, password: p.password });
+        noAuthByKey.delete(this._proxyKey(bare));
+        updated++;
+        continue;
+      }
+      toCreate.push(p);
+    }
+    skipped += parsed.length - toCreate.length - updated;
 
-    if (!toCreate.length) return { imported: 0, skipped };
-
-    await proxyRepo.bulkCreate(toCreate);
-    this._invalidateCache();
-    logger.info(`Imported ${toCreate.length} proxies, skipped ${skipped} duplicates`);
-    return { imported: toCreate.length, skipped };
+    if (toCreate.length) await proxyRepo.bulkCreate(toCreate);
+    if (toCreate.length || updated) this._invalidateCache();
+    logger.info(`Imported ${toCreate.length} proxies, updated auth on ${updated}, skipped ${skipped} duplicates`);
+    return { imported: toCreate.length, updated, skipped };
   }
 
   /** Ключ точного збігу проксі для дедупу: host+port+protocol+username */
@@ -339,34 +434,7 @@ class ProxyManager {
   }
 
   _parseLine(line, defaults = {}) {
-    try {
-      // Try URL format: protocol://user:pass@host:port
-      if (line.includes("://")) {
-        const url = new URL(line);
-        return {
-          protocol: url.protocol.replace(":", ""),
-          host: url.hostname,
-          port: parseInt(url.port) || 8080,
-          username: url.username || defaults.username,
-          password: url.password || defaults.password,
-          ...defaults,
-        };
-      }
-
-      // Simple: host:port[:user:pass]
-      const parts = line.split(":");
-      if (parts.length < 2) return null;
-      return {
-        protocol: defaults.protocol || "http",
-        host: parts[0],
-        port: parseInt(parts[1]),
-        username: parts[2] || defaults.username,
-        password: parts[3] || defaults.password,
-        ...defaults,
-      };
-    } catch {
-      return null;
-    }
+    return parseProxyLine(line, defaults);
   }
 
   /** Стан поточної/останньої масової перевірки (для UI і щоб не запускати дві одночасно). */
@@ -609,3 +677,4 @@ class ProxyManager {
 }
 
 module.exports = new ProxyManager();
+module.exports.parseProxyLine = parseProxyLine;

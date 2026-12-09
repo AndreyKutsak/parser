@@ -356,9 +356,19 @@ class ParserService {
       // Визначаємо проксі для першого запиту
       let proxy = null;
       if (task.proxy?.enabled) {
-        proxy = task.proxy.rotate
-          ? await proxyManager.getNextProxy(task.proxy.pool || "all")
-          : await proxyManager.getById(task.proxy.proxyId);
+        if (!task.proxy.rotate) {
+          proxy = task.proxy.proxyId ? await proxyManager.getById(task.proxy.proxyId) : null;
+          if (!proxy) {
+            // Закріплений проксі видалено — беремо з пулу, а не йдемо мовчки з IP сервера (його блокують).
+            logger.warn("Закріплений проксі не знайдено — беру з пулу", { taskId: task._id, proxyId: task.proxy.proxyId });
+            proxy = await proxyManager.getNextProxy(task.proxy.pool || "all");
+          }
+        } else {
+          proxy = await proxyManager.getNextProxy(task.proxy.pool || "all");
+        }
+        if (!proxy) {
+          throw new Error("Проксі увімкнено, але немає жодного активного (закріплений видалено або пул порожній) — додайте проксі або оберіть інший");
+        }
       }
 
       const engine = task.engine === "dynamic" ? dynamicEngine : staticEngine;
@@ -1597,8 +1607,24 @@ class ParserService {
       return raw != null ? String(raw) : null;
     };
 
+    // Транзиентні збої проксі/мережі (обрив сокета, скидання з'єднання, таймаут,
+    // 5xx шлюзу проксі) — не валимо весь прогін, а кілька разів повторюємо probe
+    // з наростаючою паузою. Критично для нестабільних (зокрема безкоштовних) проксі.
+    const maxTransient = cfg.transientRetries ?? 4;
+    const isTransientNetErr = (err) => {
+      const code = String(err?.code || "");
+      const msg = String(err?.message || "").toLowerCase();
+      return (
+        ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN", "EPIPE",
+         "ECONNABORTED", "ERR_SOCKET_CONNECTION_TIMEOUT"].includes(code) ||
+        /socket disconnected|socket hang up|timeout|network socket|tls connection|aborted|econnreset|proxy/.test(msg)
+      );
+    };
+    const backoff = (n) => new Promise((r) => setTimeout(r, Math.min(2000 * n, 10000)));
+
     return async (orderId) => {
       await spacing();
+      let transient = 0;
       for (let attempt = 0; attempt <= maxRateRetries; attempt++) {
         const reqProxy = await ctx.nextProxy();
         const req = buildReq(orderId);
@@ -1607,7 +1633,20 @@ class ParserService {
           jsonHtmlField: cfg.jsonHtmlField || null, // розгорнути HTML із JSON (Livewire)
           jsonPath: null,
         };
-        const { $, rawBody, status } = await staticEngine.fetchPage(req.url, fetchOptions);
+        let $, rawBody, status;
+        try {
+          ({ $, rawBody, status } = await staticEngine.fetchPage(req.url, fetchOptions));
+        } catch (err) {
+          // Мережевий збій проксі — ретрай (не витрачаючи бюджет ретраїв ліміту частоти)
+          if (transient < maxTransient && isTransientNetErr(err)) {
+            transient++;
+            ctx.emit(task._id, { type: "page:fetch", runId: ctx.runId, url: `${cfg.url}#retry=${transient}`, page: 1, status: 0 });
+            await backoff(transient);
+            attempt--;
+            continue;
+          }
+          throw err;
+        }
         const text = rawBody != null ? rawBody : $("body").text();
 
         // Ліміт частоти: чекаємо вказану кількість секунд, оновлюємо токен і повторюємо
@@ -1638,7 +1677,15 @@ class ParserService {
         }
 
         if (status >= 500) {
-          throw new Error(`Підрахунок замовлень: сайт повернув HTTP ${status}`);
+          // 5xx часто дає сам проксі (502/503/504) — повторюємо як транзиентний збій
+          if (transient < maxTransient) {
+            transient++;
+            ctx.emit(task._id, { type: "page:fetch", runId: ctx.runId, url: `${cfg.url}#retry=${transient}`, page: 1, status });
+            await backoff(transient);
+            attempt--;
+            continue;
+          }
+          throw new Error(`Підрахунок замовлень: сайт повернув HTTP ${status} після ${maxTransient} спроб`);
         }
         if (notFoundRe && notFoundRe.test(text)) return { found: false, date: null };
 
