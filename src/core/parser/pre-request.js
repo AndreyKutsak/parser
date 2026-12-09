@@ -137,15 +137,37 @@ const applyPreVars = (req, vars) => {
  * @param {object} fetchOptions - параметри як для основних запитів (проксі, заголовки, cookies, таймаут)
  * @returns {Promise<{ cookies: string, vars: Record<string,string>, status: number }>}
  */
-const runPreRequest = async (cfg, engine, fetchOptions = {}) => {
+// Тимчасові збої (5xx/429 сайту чи проксі, обрив з'єднання) — повторюємо, а не валимо весь прогін
+const isTransient = (err) => {
+  const st = err?.response?.status;
+  if (st) return st >= 500 || st === 429;
+  const code = String(err?.code || '');
+  return ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE', 'ECONNABORTED'].includes(code) ||
+    /socket|timeout|network|tls|aborted/i.test(String(err?.message || ''));
+};
+
+const runPreRequest = async (cfg, engine, fetchOptions = {}, { retries = 3, retryDelayMs = 5000 } = {}) => {
   try {
-    const { $, rawBody, status, setCookie } = await engine.fetchPage(cfg.url, {
-      ...fetchOptions,
-      method: 'GET',
-      body: null,
-      jsonPath: null,
-      jsonHtmlField: null,
-    });
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await engine.fetchPage(cfg.url, {
+          ...fetchOptions,
+          method: 'GET',
+          body: null,
+          jsonPath: null,
+          jsonHtmlField: null,
+        });
+        if (res.status >= 500 || res.status === 429) {
+          throw Object.assign(new Error(`Попередній запит: сайт повернув HTTP ${res.status} (${cfg.url})`), { response: { status: res.status } });
+        }
+        break;
+      } catch (e) {
+        if (attempt >= retries || !isTransient(e)) throw e;
+        await new Promise((r) => setTimeout(r, retryDelayMs * (attempt + 1)));
+      }
+    }
+    const { $, rawBody, status, setCookie } = res;
     if (status >= 400) {
       throw new Error(`Попередній запит: сайт повернув HTTP ${status} (${cfg.url})`);
     }

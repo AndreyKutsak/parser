@@ -116,6 +116,30 @@ describe('runPreRequest', () => {
       .rejects.toMatchObject({ isPreRequest: true, message: expect.stringMatching(/HTTP 403/) });
   });
 
+  test('503 / обрив — повторює і зрештою отримує сторінку', async () => {
+    const cheerio = require('cheerio');
+    let calls = 0;
+    const engine = {
+      fetchPage: async () => {
+        calls++;
+        if (calls === 1) throw Object.assign(new Error('Request failed with status code 503'), { response: { status: 503 } });
+        if (calls === 2) return { $: cheerio.load(''), status: 502, setCookie: [] };
+        return { $: cheerio.load('<i data-t="ok"></i>'), rawBody: '<i data-t="ok"></i>', status: 200, setCookie: [] };
+      },
+    };
+    const pre = await runPreRequest({ url: 'https://shop.test/p', vars: [{ name: 't', selector: 'i', attr: 'data-t' }] }, engine, {}, { retryDelayMs: 1 });
+    expect(calls).toBe(3);
+    expect(pre.vars.t).toBe('ok');
+  });
+
+  test('503 після всіх спроб — помилка; 4xx не повторюється', async () => {
+    let calls = 0;
+    const engine = { fetchPage: async () => { calls++; return { $: require('cheerio').load(''), status: 503, setCookie: [] }; } };
+    await expect(runPreRequest({ url: 'https://shop.test/p', vars: [] }, engine, {}, { retries: 2, retryDelayMs: 1 }))
+      .rejects.toMatchObject({ isPreRequest: true, message: expect.stringMatching(/HTTP 503/) });
+    expect(calls).toBe(3);
+  });
+
   test('активність: потрібен url, enabled:false вимикає', () => {
     expect(isPreRequestActive({ url: 'https://x' })).toBe(true);
     expect(isPreRequestActive({ url: 'https://x', enabled: false })).toBe(false);
