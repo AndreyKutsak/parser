@@ -2062,10 +2062,24 @@
                 <p class="form-hint">
                   Через кому: <code>today</code> (сьогодні),
                   <code>yesterday</code> (вчора) або конкретні дати
-                  <code>дд.мм.рррр</code>. Пауза між запитами — поле «Затримка між
-                  сторінками» вище.
+                  <code>дд.мм.рррр</code>.
                 </p>
               </div>
+
+              <div class="form-row">
+                <div class="form-group" style="flex: 1">
+                  <label class="form-label" for="tf-oc-pause-min">Пауза між запитами від, с</label>
+                  <input id="tf-oc-pause-min" type="number" class="form-control" min="0" max="3600" placeholder="60" />
+                </div>
+                <div class="form-group" style="flex: 1">
+                  <label class="form-label" for="tf-oc-pause-max">до, с</label>
+                  <input id="tf-oc-pause-max" type="number" class="form-control" min="0" max="3600" placeholder="600" />
+                </div>
+              </div>
+              <p class="form-hint" style="margin-top: -8px">
+                Перед кожним запитом — випадкова пауза в цих межах. Порожньо — поле «Затримка між
+                сторінками» вище.
+              </p>
 
               <div class="form-group">
                 <label style="display: flex; align-items: center; gap: 6px; cursor: pointer">

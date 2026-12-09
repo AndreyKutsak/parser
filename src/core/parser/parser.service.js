@@ -1642,10 +1642,14 @@ class ParserService {
     };
 
     // Ввічлива пауза між запитами (міжзапитний інтервал). Перший запит — без паузи.
+    // Пауза: orderCount.pauseMin…pauseMax секунд (випадково) або options.delay
+    const pauseMinMs = Number(cfg.pauseMin) > 0 ? Number(cfg.pauseMin) * 1000 : null;
+    const pauseMaxMs = pauseMinMs != null ? Math.max(pauseMinMs, (Number(cfg.pauseMax) || 0) * 1000) : null;
     let firstProbe = true;
     const spacing = async () => {
       if (firstProbe) { firstProbe = false; return; }
-      await cancellableSleep(task._id, ctx.delay, ctx.delay);
+      if (pauseMinMs != null) await cancellableSleep(task._id, pauseMinMs, pauseMaxMs);
+      else await cancellableSleep(task._id, ctx.delay, ctx.delay);
     };
 
     const rateRe = cfg.rateLimitPattern ? new RegExp(cfg.rateLimitPattern) : null;

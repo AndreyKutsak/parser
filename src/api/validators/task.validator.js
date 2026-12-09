@@ -70,6 +70,10 @@ const orderCountSchema = Joi.object({
   collectDetails: Joi.boolean().default(false),
   // Поля товару (multiple) — замовлення розгортається в рядок на кожен товар
   itemFields: Joi.array().items(Joi.string().max(100)).default([]),
+  // Пауза між запитами підрахунку, секунди: випадково від pauseMin до pauseMax (до 1 год).
+  // Не задано — використовується options.delay
+  pauseMin: Joi.number().min(0).max(3600).allow(null).default(null),
+  pauseMax: Joi.number().min(0).max(3600).allow(null).default(null),
 }).default({});
 
 const paginationSchema = Joi.object({
