@@ -1047,6 +1047,7 @@ const openTaskModal = (task = null) => {
     f("tf-oc-dates", Array.isArray(oc.dates) && oc.dates.length ? oc.dates.join(", ") : "today");
     f("tf-oc-max-probes", oc.maxProbes ?? 400);
     f("tf-oc-nudge", oc.nudgeSpan ?? 8);
+    document.getElementById("tf-oc-details").checked = !!oc.collectDetails;
   }
   document.getElementById("tf-crawl-enabled").checked =
     task?.options?.crawl?.enabled || false;
@@ -4041,6 +4042,7 @@ const readOrderCount = () => {
     nudgeSpan: parseInt(g("tf-oc-nudge")) || 8,
     maxProbes: parseInt(g("tf-oc-max-probes")) || 400,
     dates: dates.length ? dates : ["today"],
+    collectDetails: !!document.getElementById("tf-oc-details")?.checked,
   };
 };
 

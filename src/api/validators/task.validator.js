@@ -65,6 +65,9 @@ const orderCountSchema = Joi.object({
   maxProbes: Joi.number().integer().min(10).max(5000).default(400),
   // Дати: 'today' | 'yesterday' | 'dd.mm.yyyy'
   dates: Joi.array().items(Joi.string().max(20)).default(["today"]),
+  // Після підрахунку пройти кожен номер доби і зберегти інформацію про замовлення
+  // (поля — selectors.fields задачі, застосовуються до HTML відповіді)
+  collectDetails: Joi.boolean().default(false),
 }).default({});
 
 const paginationSchema = Joi.object({

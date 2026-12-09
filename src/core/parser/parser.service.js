@@ -27,6 +27,18 @@ const parseEvents = require("../../utils/parse-events");
 // Emit a typed event to all SSE clients watching this task
 const emit = (taskId, event) => parseEvents.emit(String(taskId), event);
 
+/** Значення полів замовлення → плоскі рядки: пробіли стиснуті, масиви через «; », null → "". */
+const flattenOrderDetails = (record) => {
+  const clean = (v) => (v == null ? "" : String(v).replace(/\s+/g, " ").trim());
+  const out = {};
+  for (const [k, v] of Object.entries(record || {})) {
+    out[k] = Array.isArray(v)
+      ? v.map((x) => (x && typeof x === "object" ? Object.values(x).map(clean).filter(Boolean).join(" — ") : clean(x))).filter(Boolean).join("; ")
+      : clean(v);
+  }
+  return out;
+};
+
 /**
  * Відслідковування змін моніторованих полів
  * @param {Object} task - Task doc з конфігом моніторування
@@ -1282,8 +1294,16 @@ class ParserService {
           page: 1,
         });
 
+        // Інформація про замовлення, вже отримана під час пошуку меж — щоб не питати ці номери вдруге
+        const detailsById = new Map();
+        const probeCapture = async (id) => {
+          const r = await probe(id);
+          if (r?.found) detailsById.set(id, { date: r.date, details: r.details || {} });
+          return r;
+        };
+
         const counted = await orderCounter.countOrdersPerDay({
-          probe,
+          probe: probeCapture,
           dates: dayKeys,
           anchorId: parseInt(orderCfg.anchorId),
           minId: orderCfg.minId ? parseInt(orderCfg.minId) : 1,
@@ -1307,8 +1327,60 @@ class ParserService {
           },
         });
 
+        logger.info("Межі доби знайдено", {
+          taskId: task._id,
+          runId,
+          probes: counted.probes,
+          days: counted.records.map((r) => `${r.date}: ${r.count} (${r.firstOrderId}–${r.lastOrderId})`),
+        });
+
+        // Режим «інформація про кожне замовлення»: проходимо всі номери доби
+        let detailRows = null;
+        let detailError = null;
+        if (orderCfg.collectDetails) {
+          detailRows = [];
+          let missing = 0;
+          const total = counted.records.reduce((s, r) => s + (r.firstOrderId ? r.lastOrderId - r.firstOrderId + 1 : 0), 0);
+          let done = 0;
+          outer: for (const rec of counted.records) {
+            if (!rec.firstOrderId) continue;
+            for (let id = rec.firstOrderId; id <= rec.lastOrderId; id++) {
+              if (cancelledTasks.has(String(task._id))) { detailError = "Зупинено вручну"; break outer; }
+              let got = detailsById.get(id);
+              if (!got) {
+                try {
+                  await probeCapture(id);
+                } catch (err) {
+                  // Не губимо вже зібране — зберігаємо частковий результат
+                  detailError = `Номер ${id}: ${err.message}`;
+                  break outer;
+                }
+                got = detailsById.get(id);
+              }
+              done++;
+              if (!got) { missing++; continue; }
+              detailRows.push({ Дата: got.date, Номер: id, ...got.details });
+              if (done % 10 === 0 || done === total) {
+                logger.info("Інформація про замовлення", { taskId: task._id, runId, done, total, missing });
+                emit(task._id, { type: "page:fetch", runId, url: `${orderCfg.url}#order=${id}`, page: 1, status: 200 });
+              }
+            }
+          }
+          logger.info("Інформацію про замовлення зібрано", { taskId: task._id, runId, orders: detailRows.length, missing, error: detailError });
+        }
+
         const checkedAt = nowKyiv();
-        const toSave = counted.records.map((rec, i) => ({
+        const toSave = detailRows
+          ? detailRows.map((row, i) => ({
+              taskId: task._id,
+              runId,
+              url: orderCfg.url,
+              page: 1,
+              seq: i,
+              status: "ok",
+              data: { ...row, "Перевірено": checkedAt },
+            }))
+          : counted.records.map((rec, i) => ({
           taskId: task._id,
           runId,
           url: orderCfg.url,
@@ -1346,7 +1418,9 @@ class ParserService {
           url: orderCfg.url,
           page: 1,
           records: toSave.length,
-          ...(counted.partial ? { error: counted.error } : {}),
+          ...(counted.partial || detailError
+            ? { error: [counted.partial ? counted.error : null, detailError ? `Інформацію зібрано частково — ${detailError}` : null].filter(Boolean).join("; ") }
+            : {}),
         });
       }
 
@@ -1587,6 +1661,7 @@ class ParserService {
     const notFoundRe = cfg.notFoundPattern ? new RegExp(cfg.notFoundPattern) : null;
     const dateRe = cfg.dateRegex ? new RegExp(cfg.dateRegex) : null;
     const maxRateRetries = cfg.rateLimitRetries ?? 5;
+    const detailFields = this._resolveFields(task.selectors?.fields);
 
     const extractDate = ($, rawBody) => {
       if (cfg.dateJsonPath) {
@@ -1695,7 +1770,13 @@ class ParserService {
           dateStr = m ? (m[1] ?? m[0]) : null;
         }
         const key = orderCounter.dmyToKey(dateStr);
-        return { found: key != null, date: key != null ? dateStr : null };
+        const found = key != null;
+        // Інформація про замовлення — поля задачі (selectors.fields) з HTML відповіді
+        let details;
+        if (found && cfg.collectDetails && detailFields.size) {
+          details = flattenOrderDetails(extractRecord($, $.root(), detailFields, req.url));
+        }
+        return { found, date: found ? dateStr : null, ...(details ? { details } : {}) };
       }
       return { found: false, date: null };
     };
