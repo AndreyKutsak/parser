@@ -18,6 +18,7 @@ const axios = require("axios");
 const { resolveJsonPath, pathToKey, applyJsonFormat } = require('../../utils/json-utils');
 
 const cancelledTasks = new Set(); // taskId → зупинити між сторінками
+const activeRuns = new Set(); // taskId задач, що виконуються зараз у цьому процесі
 const PAGE_LOG_MAX = 50;
 
 // Lazy-load to avoid circular dependency
@@ -286,7 +287,26 @@ class ParserService {
    * @param {object} [task.stats]            - Поточна статистика (для накопичення)
    * @returns {Promise<{ runId: string, totalRecords: number, duration: number, pages: number }>}
    */
+  /**
+   * Запуск задачі. Одна й та сама задача не виконується двічі паралельно: напр. BullMQ
+   * повторює «завислий» після рестарту worker-а job, поки користувач уже запустив новий —
+   * два прогони дублювали б записи (а в режимі обходу ще й гналися б за lastOrderId).
+   */
   async run(task) {
+    const key = String(task._id);
+    if (activeRuns.has(key)) {
+      logger.warn("Задача вже виконується — повторний запуск пропущено", { taskId: task._id, taskName: task.name });
+      return { runId: null, skipped: true, totalRecords: 0, duration: 0, pages: 0 };
+    }
+    activeRuns.add(key);
+    try {
+      return await this._run(task);
+    } finally {
+      activeRuns.delete(key);
+    }
+  }
+
+  async _run(task) {
     const runId = crypto.randomUUID();
     const startTime = Date.now();
     let totalRecords = 0;
