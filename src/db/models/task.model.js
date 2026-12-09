@@ -247,6 +247,7 @@ const taskSchema = new mongoose.Schema(
         maxProbes:        { type: Number, default: 400 },
         dates:            { type: [String], default: ["today"] }, // today|yesterday|dd.mm.yyyy
         collectDetails:   { type: Boolean, default: false }, // рядок на кожне замовлення (поля — selectors.fields)
+        itemFields:       { type: [String], default: [] },   // поля товару → рядок на кожен товар
       },
       method: { type: String, enum: ["GET", "POST"], default: "GET" },
       body: {

@@ -26,18 +26,7 @@ const parseEvents = require("../../utils/parse-events");
 
 // Emit a typed event to all SSE clients watching this task
 const emit = (taskId, event) => parseEvents.emit(String(taskId), event);
-
-/** Значення полів замовлення → плоскі рядки: пробіли стиснуті, масиви через «; », null → "". */
-const flattenOrderDetails = (record) => {
-  const clean = (v) => (v == null ? "" : String(v).replace(/\s+/g, " ").trim());
-  const out = {};
-  for (const [k, v] of Object.entries(record || {})) {
-    out[k] = Array.isArray(v)
-      ? v.map((x) => (x && typeof x === "object" ? Object.values(x).map(clean).filter(Boolean).join(" — ") : clean(x))).filter(Boolean).join("; ")
-      : clean(v);
-  }
-  return out;
-};
+const { buildOrderRows } = require("./order-details");
 
 /**
  * Відслідковування змін моніторованих полів
@@ -1340,6 +1329,7 @@ class ParserService {
         if (orderCfg.collectDetails) {
           detailRows = [];
           let missing = 0;
+          let ordersFound = 0;
           const total = counted.records.reduce((s, r) => s + (r.firstOrderId ? r.lastOrderId - r.firstOrderId + 1 : 0), 0);
           let done = 0;
           outer: for (const rec of counted.records) {
@@ -1359,14 +1349,15 @@ class ParserService {
               }
               done++;
               if (!got) { missing++; continue; }
-              detailRows.push({ Дата: got.date, Номер: id, ...got.details });
+              ordersFound++;
+              detailRows.push(...buildOrderRows({ Дата: got.date, Номер: id }, got.details, orderCfg.itemFields));
               if (done % 10 === 0 || done === total) {
                 logger.info("Інформація про замовлення", { taskId: task._id, runId, done, total, missing });
                 emit(task._id, { type: "page:fetch", runId, url: `${orderCfg.url}#order=${id}`, page: 1, status: 200 });
               }
             }
           }
-          logger.info("Інформацію про замовлення зібрано", { taskId: task._id, runId, orders: detailRows.length, missing, error: detailError });
+          logger.info("Інформацію про замовлення зібрано", { taskId: task._id, runId, orders: ordersFound, rows: detailRows.length, missing, error: detailError });
         }
 
         const checkedAt = nowKyiv();
@@ -1774,7 +1765,7 @@ class ParserService {
         // Інформація про замовлення — поля задачі (selectors.fields) з HTML відповіді
         let details;
         if (found && cfg.collectDetails && detailFields.size) {
-          details = flattenOrderDetails(extractRecord($, $.root(), detailFields, req.url));
+          details = extractRecord($, $.root(), detailFields, req.url);
         }
         return { found, date: found ? dateStr : null, ...(details ? { details } : {}) };
       }

@@ -68,6 +68,8 @@ const orderCountSchema = Joi.object({
   // Після підрахунку пройти кожен номер доби і зберегти інформацію про замовлення
   // (поля — selectors.fields задачі, застосовуються до HTML відповіді)
   collectDetails: Joi.boolean().default(false),
+  // Поля товару (multiple) — замовлення розгортається в рядок на кожен товар
+  itemFields: Joi.array().items(Joi.string().max(100)).default([]),
 }).default({});
 
 const paginationSchema = Joi.object({
