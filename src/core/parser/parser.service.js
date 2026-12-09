@@ -27,6 +27,7 @@ const parseEvents = require("../../utils/parse-events");
 // Emit a typed event to all SSE clients watching this task
 const emit = (taskId, event) => parseEvents.emit(String(taskId), event);
 const { buildOrderRows } = require("./order-details");
+const { scanSequential } = require("./order-scan");
 
 /**
  * Відслідковування змін моніторованих полів
@@ -1247,8 +1248,69 @@ class ParserService {
         } // end if (savedResults.length)
       } // end if (templateRequests.length)
 
+      // ── Послідовний обхід замовлень (без пошуку меж доби) ─────────────────
+      // Від orderCount.lastOrderId вгору, поки замовлення існують. Кожне знайдене одразу
+      // зберігається, а lastOrderId оновлюється — наступний запуск продовжить з нього.
+      if (orderCountEnabled && orderCfg.mode === "sequential") {
+        const startAfter = parseInt(orderCfg.lastOrderId);
+        if (!Number.isFinite(startAfter)) {
+          throw new Error("Обхід замовлень: вкажіть номер замовлення, після якого почати");
+        }
+        const probeState = { preVars, cookies: task.options?.cookies ?? null };
+        const probe = this._buildOrderProbe(task, { ...orderCfg, collectDetails: true }, {
+          runId, probeState, nextProxy, delay, emit,
+        });
+        emit(task._id, { type: "page:start", runId, url: orderCfg.url, method: orderCfg.method || "GET", page: 1 });
+        logger.info("Обхід замовлень: старт", { taskId: task._id, runId, startAfter });
+
+        let seq = 0;
+        const savedDocs = [];
+        const scan = await scanSequential({
+          probe,
+          startAfter,
+          maxMisses: orderCfg.nudgeSpan ?? 8,
+          maxProbes: orderCfg.maxProbes ?? 400,
+          isCancelled: () => cancelledTasks.has(String(task._id)),
+          onOrder: async (id, r) => {
+            const rows = buildOrderRows({ Дата: r.date, Номер: id }, r.details || {}, orderCfg.itemFields);
+            const checkedAt = nowKyiv();
+            const docs = rows.map((row) => ({
+              taskId: task._id, runId, url: orderCfg.url, page: 1, seq: seq++, status: "ok",
+              data: { ...row, "Перевірено": checkedAt },
+            }));
+            await resultRepo.insertMany(docs);
+            await taskRepo.update(task._id, { "options.orderCount.lastOrderId": String(id) });
+            savedDocs.push(...docs);
+            totalRecords += docs.length;
+          },
+          onProbe: ({ id, found, probes, saved }) => {
+            logger.info("Обхід замовлень", { taskId: task._id, runId, id, found, probes, saved });
+            emit(task._id, { type: "page:fetch", runId, url: `${orderCfg.url}#order=${id}`, page: 1, status: found ? 200 : 404 });
+          },
+        });
+        pagesVisited = Math.max(pagesVisited, scan.probes);
+
+        const reasonText = {
+          end: "дійшли до останнього існуючого замовлення",
+          error: `помилка запиту — ${scan.error}`,
+          "probe-limit": "досягнуто межі запитів на прогін",
+          cancelled: "зупинено вручну",
+        }[scan.stopReason];
+        logger.info("Обхід замовлень завершено", {
+          taskId: task._id, runId, saved: scan.saved, probes: scan.probes,
+          lastOrderId: scan.lastSavedId, stop: reasonText,
+        });
+        // Помилка до першого ж збереженого замовлення — прогін невдалий; інакше зібране вже збережено
+        if (scan.stopReason === "error" && scan.saved === 0) throw new Error(`Обхід замовлень: ${scan.error}`);
+        if (savedDocs.length) await sendNotification(task, runId, savedDocs, "order-count");
+        emit(task._id, {
+          type: "page:done", runId, url: orderCfg.url, page: 1, records: savedDocs.length,
+          ...(scan.stopReason === "error" ? { error: `Зупинено на помилці: ${scan.error}. Наступний запуск продовжить з ${scan.lastSavedId}` } : {}),
+        });
+      }
+
       // ── Режим підрахунку замовлень за день ───────────────────────────────
-      if (orderCountEnabled) {
+      if (orderCountEnabled && orderCfg.mode !== "sequential") {
         const tzNow = new Date(
           new Date().toLocaleString("en-US", { timeZone: "Europe/Kyiv" }),
         );

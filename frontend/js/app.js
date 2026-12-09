@@ -1049,6 +1049,9 @@ const openTaskModal = (task = null) => {
     f("tf-oc-nudge", oc.nudgeSpan ?? 8);
     document.getElementById("tf-oc-details").checked = !!oc.collectDetails;
     f("tf-oc-item-fields", Array.isArray(oc.itemFields) ? oc.itemFields.join(", ") : "");
+    f("tf-oc-mode", oc.mode || "range");
+    f("tf-oc-last-id", oc.lastOrderId ?? "");
+    toggleOrderCountMode();
     f("tf-oc-pause-min", oc.pauseMin ?? "");
     f("tf-oc-pause-max", oc.pauseMax ?? "");
   }
@@ -4012,6 +4015,13 @@ const startOrderCountQuickstart = () => {
   fillServiceMarketPreset();
 };
 
+// Показує поля лише обраного режиму: обхід підряд чи підрахунок за день.
+const toggleOrderCountMode = () => {
+  const seq = document.getElementById("tf-oc-mode")?.value === "sequential";
+  document.querySelectorAll(".oc-seq-only").forEach((el) => { el.style.display = seq ? "" : "none"; });
+  document.querySelectorAll(".oc-range-only").forEach((el) => { el.style.display = seq ? "none" : ""; });
+};
+
 // Збирає конфіг режиму підрахунку замовлень за день із форми.
 const readOrderCount = () => {
   const g = (id) => document.getElementById(id)?.value?.trim() || "";
@@ -4047,6 +4057,8 @@ const readOrderCount = () => {
     dates: dates.length ? dates : ["today"],
     collectDetails: !!document.getElementById("tf-oc-details")?.checked,
     itemFields: g("tf-oc-item-fields").split(",").map((s) => s.trim()).filter(Boolean),
+    mode: g("tf-oc-mode") || "range",
+    lastOrderId: g("tf-oc-last-id") || null,
     pauseMin: g("tf-oc-pause-min") !== "" ? Number(g("tf-oc-pause-min")) : null,
     pauseMax: g("tf-oc-pause-max") !== "" ? Number(g("tf-oc-pause-max")) : null,
   };
@@ -4612,6 +4624,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         ? "block"
         : "none";
     });
+  document.getElementById("tf-oc-mode")?.addEventListener("change", toggleOrderCountMode);
   document
     .getElementById("tf-oc-enabled")
     ?.addEventListener("change", (e) => {
