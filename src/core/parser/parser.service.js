@@ -356,9 +356,19 @@ class ParserService {
       // Визначаємо проксі для першого запиту
       let proxy = null;
       if (task.proxy?.enabled) {
-        proxy = task.proxy.rotate
-          ? await proxyManager.getNextProxy(task.proxy.pool || "all")
-          : await proxyManager.getById(task.proxy.proxyId);
+        if (!task.proxy.rotate) {
+          proxy = task.proxy.proxyId ? await proxyManager.getById(task.proxy.proxyId) : null;
+          if (!proxy) {
+            // Закріплений проксі видалено — беремо з пулу, а не йдемо мовчки з IP сервера (його блокують).
+            logger.warn("Закріплений проксі не знайдено — беру з пулу", { taskId: task._id, proxyId: task.proxy.proxyId });
+            proxy = await proxyManager.getNextProxy(task.proxy.pool || "all");
+          }
+        } else {
+          proxy = await proxyManager.getNextProxy(task.proxy.pool || "all");
+        }
+        if (!proxy) {
+          throw new Error("Проксі увімкнено, але немає жодного активного (закріплений видалено або пул порожній) — додайте проксі або оберіть інший");
+        }
       }
 
       const engine = task.engine === "dynamic" ? dynamicEngine : staticEngine;
