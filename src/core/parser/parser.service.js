@@ -258,6 +258,19 @@ const cancellableSleep = async (taskId, min, max) => {
     );
   }
 };
+/**
+ * «Пульс» довгого прогону: поки він іде, раз на хвилину оновлює stats.lastActivity.
+ * Обхід замовлень робить запит раз на кілька хвилин (пауза до 10 хв, очікування ліміту
+ * сайту — ще довше), і без пульсу watchdog через 30 хв вважав задачу завислою та
+ * скидав статус у «очікує», хоча обхід тривав. Повертає функцію зупинки.
+ */
+const startActivityHeartbeat = (taskId, everyMs = 60_000) => {
+  const timer = setInterval(() => {
+    taskRepo.update(taskId, { "stats.lastActivity": new Date() }).catch(() => {});
+  }, everyMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
+};
 const staticEngine = require("./engines/static.engine");
 const dynamicEngine = require("./engines/dynamic.engine");
 const { extractAll, extractRecord, getNextPageUrl } = require("./selector.service");
@@ -299,9 +312,14 @@ class ParserService {
       return { runId: null, skipped: true, totalRecords: 0, duration: 0, pages: 0 };
     }
     activeRuns.add(key);
+    // Задачі замовлень ідуть годинами з паузами між запитами — тримаємо «пульс»,
+    // щоб watchdog не скинув статус. Для звичайних задач він і далі ловить зависання.
+    const orderMode = !!(task.options?.orderCount?.enabled && task.options?.orderCount?.url);
+    const stopHeartbeat = orderMode ? startActivityHeartbeat(task._id) : () => {};
     try {
       return await this._run(task);
     } finally {
+      stopHeartbeat();
       activeRuns.delete(key);
     }
   }
