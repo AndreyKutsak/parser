@@ -165,6 +165,19 @@ class ProxyManager {
     this._checkStatus = { running: false };
   }
 
+  /** Активні проксі пулу ('all' | 'proxy' | 'vpn') — напр. щоб пустити по потоку на кожен */
+  async getActiveProxies(pool = "all") {
+    await this._refreshCache();
+    return this._poolList(pool);
+  }
+
+  _poolList(pool) {
+    // pool: 'all' — проксі й VPN разом, 'proxy' — лише проксі, 'vpn' — лише VPN-тунелі
+    return pool === "vpn" ? this._activeProxies.filter((p) => p.kind === "vpn")
+      : pool === "proxy" ? this._activeProxies.filter((p) => p.kind !== "vpn")
+      : this._activeProxies;
+  }
+
   /**
    * Get the next active proxy using round-robin rotation.
    * Falls back to DB if cache is stale.
@@ -172,11 +185,7 @@ class ProxyManager {
   async getNextProxy(pool = "all") {
     await this._refreshCache();
 
-    // pool: 'all' — проксі й VPN разом, 'proxy' — лише проксі, 'vpn' — лише VPN-тунелі
-    const list =
-      pool === "vpn" ? this._activeProxies.filter((p) => p.kind === "vpn")
-      : pool === "proxy" ? this._activeProxies.filter((p) => p.kind !== "vpn")
-      : this._activeProxies;
+    const list = this._poolList(pool);
 
     if (!list.length) {
       logger.warn("No active proxies available", { pool });
