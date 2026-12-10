@@ -274,8 +274,15 @@ const loadDashboard = async () => {
         <td><strong>${escHtml(t.name)}</strong></td>
         <td>${UI.badge(t.status)}</td>
         <td>${(t.stats?.totalRecords || 0).toLocaleString()}</td>
-        <td>${UI.fmtDate(t.stats?.lastRun || t.schedule?.lastRun || t.updatedAt)}</td>
-        <td>${UI.fmtDur(t.stats?.lastDuration)}</td>
+        ${
+          // Під час виконання — старт поточного прогону і скільки він уже триває,
+          // а не дані попереднього (stats.* оновлюються лише в кінці прогону)
+          t.status === "running" && t.schedule?.lastRun
+            ? `<td>${UI.fmtDate(t.schedule.lastRun)}</td>
+        <td>${UI.fmtDur(Date.now() - new Date(t.schedule.lastRun).getTime())}</td>`
+            : `<td>${UI.fmtDate(t.stats?.lastRun || t.schedule?.lastRun || t.updatedAt)}</td>
+        <td>${UI.fmtDur(t.stats?.lastDuration)}</td>`
+        }
         <td>
           ${
             t.status === "running"
