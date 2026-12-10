@@ -545,6 +545,9 @@ exports.live = (req, res) => {
   req.on("close", cleanup);
 
   write({ type: "connected", taskId });
+  // Прогін уже йде паралельними потоками — одразу їхній стан (див. parse-events)
+  const lanes = parseEvents.lastLanes(taskId);
+  if (lanes) write(lanes);
 };
 
 /**

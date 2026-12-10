@@ -200,6 +200,17 @@ const taskSchema = new mongoose.Schema(
       // Пул ротації: 'all' — проксі й VPN, 'proxy' — лише проксі, 'vpn' — лише VPN
       pool: { type: String, enum: ["all", "proxy", "vpn"], default: "all" },
       proxyId: { type: mongoose.Schema.Types.ObjectId, ref: "Proxy" },
+
+      // Паралельно по проксі: потік на кожен проксі (своя сесія і пауза), а робота
+      // (номери замовлень) — спільна черга, тож та сама одиниця двічі не перевіряється.
+      // Працює з ротацією; зараз — у режимах замовлень (обхід підряд, деталі за день).
+      parallel: {
+        enabled: { type: Boolean, default: false },
+        proxyIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "Proxy" }], // порожньо — усі активні з пулу
+        maxLanes: { type: Number, default: null }, // не більше N потоків; null — без обмеження
+        pauseMin: { type: Number, default: null }, // пауза між запитами одного проксі, с;
+        pauseMax: { type: Number, default: null }, //   null — пауза з налаштувань режиму
+      },
     },
 
     options: {

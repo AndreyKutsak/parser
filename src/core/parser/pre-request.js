@@ -169,7 +169,8 @@ const runPreRequest = async (cfg, engine, fetchOptions = {}, { retries = 3, retr
     }
     const { $, rawBody, status, setCookie } = res;
     if (status >= 400) {
-      throw new Error(`Попередній запит: сайт повернув HTTP ${status} (${cfg.url})`);
+      const cf = /just a moment|cf-chl|challenge-platform/i.test(String(rawBody || ''));
+      throw new Error(`Попередній запит: сайт повернув HTTP ${status}${cf ? ' — перевірка Cloudflare «Just a moment...»' : ''} (${cfg.url})`);
     }
     const vars = extractPreVars(rawBody ?? $.html(), cfg.vars || [], $);
     return {

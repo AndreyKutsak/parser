@@ -28,7 +28,7 @@ const parseEvents = require("../../utils/parse-events");
 // Emit a typed event to all SSE clients watching this task
 const emit = (taskId, event) => parseEvents.emit(String(taskId), event);
 const { buildOrderRows } = require("./order-details");
-const { scanSequential } = require("./order-scan");
+const { scanSequential, scanParallel, scanList } = require("./order-scan");
 
 /**
  * Відслідковування змін моніторованих полів
@@ -271,6 +271,48 @@ const startActivityHeartbeat = (taskId, everyMs = 60_000) => {
   timer.unref?.();
   return () => clearInterval(timer);
 };
+/**
+ * Стан паралельних потоків для монітора: подія lanes:state з повним знімком (≤ раз на 0,5 с).
+ * Паузи передаються як «лишилось мс» на момент відправки — годинник браузера може не збігатися з серверним.
+ */
+const createLaneTracker = (taskId, runId, laneProxies) => {
+  const lanes = laneProxies.map((p, i) => ({
+    lane: i, proxy: `${p.host}:${p.port}`, state: "wait", id: null, probes: 0, found: 0, until: null, error: null,
+  }));
+  let accepted = null;
+  let lastSent = 0;
+  let timer = null;
+  const send = () => {
+    lastSent = Date.now();
+    emit(taskId, {
+      type: "lanes:state",
+      runId,
+      accepted,
+      lanes: lanes.map(({ until, ...l }) => ({ ...l, leftMs: until ? Math.max(0, until - lastSent) : null })),
+    });
+  };
+  const push = () => {
+    if (Date.now() - lastSent >= 500) return send();
+    if (!timer) timer = setTimeout(() => { timer = null; send(); }, 500);
+  };
+  return {
+    set(i, patch) {
+      Object.assign(lanes[i], patch);
+      if (patch.ms != null) { lanes[i].until = Date.now() + patch.ms; delete lanes[i].ms; }
+      else if (patch.state) lanes[i].until = null;
+      push();
+    },
+    bump(i, found) { lanes[i].probes++; if (found) lanes[i].found++; push(); },
+    accept(id) { accepted = id; push(); },
+    finish() {
+      clearTimeout(timer);
+      timer = null;
+      for (const l of lanes) if (l.state !== "dead") Object.assign(l, { state: "done", until: null });
+      send();
+    },
+  };
+};
+
 const staticEngine = require("./engines/static.engine");
 const dynamicEngine = require("./engines/dynamic.engine");
 const { extractAll, extractRecord, getNextPageUrl } = require("./selector.service");
@@ -421,19 +463,33 @@ class ParserService {
       // Виконується до поділу на звичайні/шаблонні запити, щоб {{pre.*}} не вважались шаблоном полів.
       let preVars = null;
       let preCookies = null;
+      // Cookies задачі до попереднього запиту — основа для окремих сесій кожного проксі
+      const baseCookies = task.options?.cookies ?? null;
       if (isPreRequestActive(task.options?.preRequest)) {
         const preCfg = task.options.preRequest;
         emit(task._id, { type: "page:start", runId, url: preCfg.url, method: "GET", page: 0 });
-        const pre = await runPreRequest(
-          preCfg,
-          staticEngine,
-          this._buildFetchOptions(task, { method: "GET", headers: {}, body: null }, proxy),
-        );
+        const orderModeEarly = !!(task.options?.orderCount?.enabled && task.options?.orderCount?.url);
+        let pre;
+        try {
+          pre = await runPreRequest(
+            preCfg,
+            staticEngine,
+            this._buildFetchOptions(task, { method: "GET", headers: {}, body: null }, proxy),
+          );
+        } catch (err) {
+          // Режим замовлень: сесію для кожного проксі бере сам probe — блок першого
+          // проксі (403) не валить прогін, наступні запити підуть через інші проксі
+          if (!(orderModeEarly && task.proxy?.rotate && /HTTP 4\d\d/.test(String(err?.message)))) throw err;
+          logger.warn("Попередній запит не вдався — сесію візьмемо через інший проксі", {
+            taskId: task._id, proxy: proxy ? `${proxy.host}:${proxy.port}` : null, error: err.message,
+          });
+          pre = { status: 0, vars: null, cookies: baseCookies };
+        }
         emit(task._id, { type: "page:fetch", runId, url: preCfg.url, page: 0, status: pre.status });
         logger.info("Попередній запит виконано", {
           taskId: task._id,
           url: preCfg.url,
-          vars: Object.keys(pre.vars),
+          vars: Object.keys(pre.vars || {}),
         });
         preVars = pre.vars;
         preCookies = pre.cookies;
@@ -1295,16 +1351,20 @@ class ParserService {
           throw new Error("Обхід замовлень: вкажіть номер замовлення, після якого почати");
         }
         const probeState = { preVars, cookies: task.options?.cookies ?? null };
-        const probe = this._buildOrderProbe(task, { ...orderCfg, collectDetails: true }, {
-          runId, probeState, nextProxy, delay, emit,
-        });
+        const probeCtx = { runId, probeState, nextProxy, delay, emit, sessionProxy: proxy, baseCookies };
+        const scanCfg = { ...orderCfg, collectDetails: true };
+        const { probes, laneProxies, tracker } = await this._buildLanes(task, scanCfg, probeCtx);
         emit(task._id, { type: "page:start", runId, url: orderCfg.url, method: orderCfg.method || "GET", page: 1 });
-        logger.info("Обхід замовлень: старт", { taskId: task._id, runId, startAfter });
+        logger.info("Обхід замовлень: старт", {
+          taskId: task._id, runId, startAfter, lanes: probes.length,
+          ...(tracker ? { proxies: laneProxies.map((p) => `${p.host}:${p.port}`) } : {}),
+        });
 
         let seq = 0;
         const savedDocs = [];
-        const scan = await scanSequential({
-          probe,
+        const scan = await (probes.length > 1 ? scanParallel : scanSequential)({
+          probe: probes[0],
+          probes,
           startAfter,
           maxMisses: orderCfg.nudgeSpan ?? 8,
           maxProbes: orderCfg.maxProbes ?? 400,
@@ -1320,12 +1380,13 @@ class ParserService {
             await taskRepo.update(task._id, { "options.orderCount.lastOrderId": String(id) });
             savedDocs.push(...docs);
             totalRecords += docs.length;
+            tracker?.accept(id);
           },
-          onProbe: ({ id, found, probes, saved }) => {
-            logger.info("Обхід замовлень", { taskId: task._id, runId, id, found, probes, saved });
+          onProbe: ({ id, found, probes, saved, lane }) => {
+            logger.info("Обхід замовлень", { taskId: task._id, runId, id, found, probes, saved, ...(lane != null ? { lane } : {}) });
             emit(task._id, { type: "page:fetch", runId, url: `${orderCfg.url}#order=${id}`, page: 1, status: found ? 200 : 404 });
           },
-        });
+        }).finally(() => tracker?.finish());
         pagesVisited = Math.max(pagesVisited, scan.probes);
 
         const reasonText = {
@@ -1367,13 +1428,9 @@ class ParserService {
         }
 
         const probeState = { preVars, cookies: task.options?.cookies ?? null };
-        const probe = this._buildOrderProbe(task, orderCfg, {
-          runId,
-          probeState,
-          nextProxy,
-          delay,
-          emit,
-        });
+        const rangeCtx = { runId, probeState, nextProxy, delay, emit, sessionProxy: proxy, baseCookies };
+        // Пошук меж доби — бінарний, по суті послідовний, тому одним потоком
+        const probe = this._buildOrderProbe(task, orderCfg, rangeCtx);
 
         emit(task._id, {
           type: "page:start",
@@ -1430,32 +1487,59 @@ class ParserService {
           detailRows = [];
           let missing = 0;
           let ordersFound = 0;
-          const total = counted.records.reduce((s, r) => s + (r.firstOrderId ? r.lastOrderId - r.firstOrderId + 1 : 0), 0);
-          let done = 0;
-          outer: for (const rec of counted.records) {
+          const allIds = [];
+          for (const rec of counted.records) {
             if (!rec.firstOrderId) continue;
-            for (let id = rec.firstOrderId; id <= rec.lastOrderId; id++) {
-              if (cancelledTasks.has(String(task._id))) { detailError = "Зупинено вручну"; break outer; }
-              let got = detailsById.get(id);
-              if (!got) {
-                try {
-                  await probeCapture(id);
-                } catch (err) {
-                  // Не губимо вже зібране — зберігаємо частковий результат
-                  detailError = `Номер ${id}: ${err.message}`;
-                  break outer;
-                }
-                got = detailsById.get(id);
-              }
-              done++;
-              if (!got) { missing++; continue; }
-              ordersFound++;
-              detailRows.push(...buildOrderRows({ Дата: got.date, Номер: id }, got.details, orderCfg.itemFields));
-              if (done % 10 === 0 || done === total) {
-                logger.info("Інформація про замовлення", { taskId: task._id, runId, done, total, missing });
-                emit(task._id, { type: "page:fetch", runId, url: `${orderCfg.url}#order=${id}`, page: 1, status: 200 });
-              }
+            for (let id = rec.firstOrderId; id <= rec.lastOrderId; id++) allIds.push(id);
+          }
+          const total = allIds.length;
+          // Номери, вже перевірені під час пошуку меж, удруге не питаємо
+          const probed = new Set(allIds.filter((id) => detailsById.has(id)));
+          const todo = allIds.filter((id) => !probed.has(id));
+          const logProgress = (id, done) => {
+            if (done % 10 === 0 || done === todo.length) {
+              logger.info("Інформація про замовлення", { taskId: task._id, runId, done: probed.size, total });
+              emit(task._id, { type: "page:fetch", runId, url: `${orderCfg.url}#order=${id}`, page: 1, status: 200 });
             }
+          };
+
+          const lanesSet = todo.length ? await this._buildLanes(task, orderCfg, rangeCtx) : null;
+          if (lanesSet?.tracker) {
+            // Паралельно по проксі: спільна черга номерів, кожен номер — один раз
+            const res = await scanList({
+              probes: lanesSet.probes,
+              ids: todo,
+              isCancelled: () => cancelledTasks.has(String(task._id)),
+              onProbe: ({ id, done }) => logProgress(id, done),
+            }).finally(() => lanesSet.tracker.finish());
+            for (const [id, r] of res.results) {
+              probed.add(id);
+              if (r?.found) detailsById.set(id, { date: r.date, details: r.details || {} });
+            }
+            if (res.stopReason === "cancelled") detailError = "Зупинено вручну";
+            else if (res.stopReason === "error") detailError = res.error;
+          } else {
+            let done = 0;
+            for (const id of todo) {
+              if (cancelledTasks.has(String(task._id))) { detailError = "Зупинено вручну"; break; }
+              try {
+                await probeCapture(id);
+              } catch (err) {
+                // Не губимо вже зібране — зберігаємо частковий результат
+                detailError = `Номер ${id}: ${err.message}`;
+                break;
+              }
+              probed.add(id);
+              logProgress(id, ++done);
+            }
+          }
+
+          for (const id of allIds) {
+            if (!probed.has(id)) continue; // не встигли перевірити (помилка / зупинка)
+            const got = detailsById.get(id);
+            if (!got) { missing++; continue; }
+            ordersFound++;
+            detailRows.push(...buildOrderRows({ Дата: got.date, Номер: id }, got.details, orderCfg.itemFields));
           }
           logger.info("Інформацію про замовлення зібрано", { taskId: task._id, runId, orders: ordersFound, rows: detailRows.length, missing, error: detailError });
         }
@@ -1688,6 +1772,81 @@ class ParserService {
   }
 
   /**
+   * Проксі для паралельних потоків за task.proxy.parallel: лише при ротації й увімкненому
+   * parallel; proxyIds — вибрані (порожньо — усі активні з пулу); maxLanes — не більше N.
+   * Менше двох — паралельність не має сенсу, повертає [].
+   */
+  async _resolveLaneProxies(task) {
+    const par = task.proxy?.parallel;
+    if (!task.proxy?.enabled || !task.proxy?.rotate || !par?.enabled) return [];
+    let list = await proxyManager.getActiveProxies(task.proxy.pool || "all");
+    const ids = (par.proxyIds || []).map(String);
+    if (ids.length) list = list.filter((p) => ids.includes(String(p._id)));
+    const max = parseInt(par.maxLanes);
+    if (max > 0) list = list.slice(0, max);
+    return list.length > 1 ? list : [];
+  }
+
+  /**
+   * Probe-функції по потоках: потік на кожен проксі (свій проксі, своя сесія, своя пауза).
+   * Перша спроба номера — через проксі потоку; повтори (блок, ліміт) — ротацією з пулу.
+   * Старти рознесені на «середня пауза / кількість потоків» — без залпу запитів.
+   * Без паралельності — один probe як раніше (tracker = null).
+   *
+   * @returns {Promise<{ probes: Function[], laneProxies: object[], tracker: object|null }>}
+   */
+  async _buildLanes(task, cfg, ctx) {
+    const laneProxies = await this._resolveLaneProxies(task);
+    if (!laneProxies.length) {
+      return { probes: [this._buildOrderProbe(task, cfg, ctx)], laneProxies: [], tracker: null };
+    }
+    const par = task.proxy.parallel;
+    // Пауза на один проксі — з налаштувань паралельності, інакше з режиму
+    const laneCfg = Number(par.pauseMin) > 0
+      ? { ...cfg, pauseMin: Number(par.pauseMin), pauseMax: Math.max(Number(par.pauseMin), Number(par.pauseMax) || 0) }
+      : cfg;
+    const avgPauseMs = Number(laneCfg.pauseMin) > 0
+      ? ((Number(laneCfg.pauseMin) + Math.max(Number(laneCfg.pauseMin), Number(laneCfg.pauseMax) || 0)) / 2) * 1000
+      : ctx.delay;
+    const gapMs = Math.floor(avgPauseMs / laneProxies.length);
+    const tracker = createLaneTracker(task._id, ctx.runId, laneProxies);
+
+    const probes = laneProxies.map((laneProxy, i) => {
+      let firstTry = true;
+      const laneNext = async () => {
+        if (firstTry) { firstTry = false; return laneProxy; }
+        return ctx.nextProxy();
+      };
+      const p = this._buildOrderProbe(task, laneCfg, {
+        ...ctx,
+        nextProxy: laneNext,
+        onState: (state, { ms } = {}) => tracker.set(i, ms != null ? { state, ms } : { state }),
+      });
+      let started = false;
+      return async (id) => {
+        if (!started) {
+          started = true;
+          if (i) {
+            tracker.set(i, { state: "pause", ms: gapMs * i, id: null });
+            await cancellableSleep(task._id, gapMs * i, gapMs * i);
+          }
+        }
+        firstTry = true;
+        tracker.set(i, { state: "request", id, error: null });
+        try {
+          const r = await p(id);
+          tracker.bump(i, !!r?.found);
+          return r;
+        } catch (err) {
+          tracker.set(i, { state: "dead", error: err.message });
+          throw err;
+        }
+      };
+    });
+    return { probes, laneProxies, tracker };
+  }
+
+  /**
    * Будує функцію probe(orderId) для режиму підрахунку замовлень — універсальну для будь-якого
    * сайту. Інкапсулює: підстановку {{orderId}} та {{pre.*}} в URL/тіло/заголовки, запит статичним
    * рушієм із проксі (ротація на запит), обробку ліміту частоти (чекати N с + оновити токен сесії +
@@ -1702,8 +1861,32 @@ class ParserService {
     const idVar = cfg.orderIdVar || "orderId";
     const idToken = `{{${idVar}}}`;
     const { probeState } = ctx;
+    const preActive = isPreRequestActive(task.options?.preRequest);
 
-    const buildReq = (orderId) => {
+    // Окрема сесія (cookies + токен {{pre.*}}) на кожен проксі: ліміт частоти сайт рахує
+    // на сесію, тож спільна сесія через різні IP не давала виграшу від ротації.
+    // Сесія з початку прогону належить проксі, через який її отримано (ctx.sessionProxy).
+    const proxyKey = (p) => (p ? String(p._id ?? `${p.host}:${p.port}`) : "direct");
+    // Стартова сесія — лише якщо її справді отримано (інакше getSession візьме нову)
+    const sessions = new Map(probeState.preVars ? [[proxyKey(ctx.sessionProxy), probeState]] : []);
+    const getSession = async (reqProxy) => {
+      if (!preActive) return probeState;
+      const key = proxyKey(reqProxy);
+      let s = sessions.get(key);
+      if (!s) {
+        s = { preVars: null, cookies: ctx.baseCookies ?? null };
+        await refresh(s, reqProxy); // кидає помилку, якщо сайт не дав сесію — не кешуємо
+        sessions.set(key, s);
+      }
+      return s;
+    };
+    const dropSession = (reqProxy) => {
+      const key = proxyKey(reqProxy);
+      if (sessions.get(key) !== probeState) sessions.delete(key);
+      else { probeState.preVars = null; probeState.cookies = ctx.baseCookies ?? null; sessions.delete(key); }
+    };
+
+    const buildReq = (orderId, session) => {
       const sub = (s) => String(s).split(idToken).join(String(orderId));
       let bodyData = null;
       if (cfg.body?.data != null) {
@@ -1721,35 +1904,52 @@ class ParserService {
             : { ...cfg.headers }
           : {},
         body: bodyData != null ? { format: cfg.body?.format || "json", data: bodyData } : null,
-        cookies: probeState.cookies,
+        cookies: session.cookies,
         selectors: null,
       };
       // Підстановка {{pre.*}} зі сторінки сесії (напр. CSRF-токен і снапшот Livewire)
-      if (probeState.preVars) req = applyPreVars(req, probeState.preVars);
+      if (session.preVars) req = applyPreVars(req, session.preVars);
       return req;
     };
 
-    // Оновлення сесії/токена (напр. після очікування ліміту частоти)
-    const refresh = async (reqProxy) => {
-      if (!isPreRequestActive(task.options?.preRequest)) return;
+    // Нова сесія/токен для проксі (на старті сесії або після ліміту частоти).
+    // Починаємо з cookies задачі, а не попередньої сесії — інакше сайт продовжить стару.
+    const refresh = async (session, reqProxy) => {
+      if (!preActive) return;
       const pre = await runPreRequest(
         task.options.preRequest,
         staticEngine,
-        this._buildFetchOptions(task, { method: "GET", headers: {}, body: null }, reqProxy),
+        this._buildFetchOptions(task, { method: "GET", headers: {}, body: null, cookies: ctx.baseCookies ?? "" }, reqProxy),
       );
-      probeState.preVars = pre.vars;
-      probeState.cookies = pre.cookies;
+      session.preVars = pre.vars;
+      session.cookies = pre.cookies;
     };
+
+    // Блокування (HTTP 403, перевірка Cloudflare «Just a moment...») — це НЕ «замовлення
+    // не існує»: пробуємо інший проксі, а якщо блокують усі — зупиняємо прогін помилкою,
+    // щоб послідовний обхід не перескочив номери і продовжив з останнього збереженого.
+    const maxBlocked = cfg.blockRetries ?? 6;
+    const blockedError = (status, text) =>
+      new Error(
+        /just a moment|cf-chl|challenge-platform/i.test(String(text || ""))
+          ? `сайт блокує запити (HTTP ${status}, перевірка Cloudflare «Just a moment...») на всіх спробуваних проксі`
+          : `сайт відмовляє в доступі (HTTP ${status}) на всіх спробуваних проксі`,
+      );
 
     // Ввічлива пауза між запитами (міжзапитний інтервал). Перший запит — без паузи.
     // Пауза: orderCount.pauseMin…pauseMax секунд (випадково) або options.delay
     const pauseMinMs = Number(cfg.pauseMin) > 0 ? Number(cfg.pauseMin) * 1000 : null;
     const pauseMaxMs = pauseMinMs != null ? Math.max(pauseMinMs, (Number(cfg.pauseMax) || 0) * 1000) : null;
     let firstProbe = true;
+    // ctx.onState(state, { ms }) — для монітора паралельних потоків: pause | limit | request
+    const onState = typeof ctx.onState === "function" ? ctx.onState : () => {};
     const spacing = async () => {
       if (firstProbe) { firstProbe = false; return; }
-      if (pauseMinMs != null) await cancellableSleep(task._id, pauseMinMs, pauseMaxMs);
-      else await cancellableSleep(task._id, ctx.delay, ctx.delay);
+      const lo = pauseMinMs != null ? pauseMinMs : ctx.delay;
+      const hi = pauseMinMs != null ? pauseMaxMs : ctx.delay;
+      const ms = Math.floor(Math.random() * (hi - lo + 1)) + lo;
+      if (ms > 0) onState("pause", { ms });
+      await cancellableSleep(task._id, ms, ms);
     };
 
     const rateRe = cfg.rateLimitPattern ? new RegExp(cfg.rateLimitPattern) : null;
@@ -1795,9 +1995,29 @@ class ParserService {
     return async (orderId) => {
       await spacing();
       let transient = 0;
+      let blocked = 0;
+      let lastBlock = null;
       for (let attempt = 0; attempt <= maxRateRetries; attempt++) {
+        onState("request", {});
         const reqProxy = await ctx.nextProxy();
-        const req = buildReq(orderId);
+        let session;
+        try {
+          session = await getSession(reqProxy);
+        } catch (err) {
+          // Сайт не дав сесію через цей проксі (403/блок) — пробуємо наступний
+          const st = Number((String(err?.message || "").match(/HTTP (\d{3})/) || [])[1]);
+          if (st >= 400 && st < 500 && blocked < maxBlocked) {
+            blocked++;
+            lastBlock = { status: st, text: err.message };
+            ctx.emit(task._id, { type: "page:fetch", runId: ctx.runId, url: `${cfg.url}#blocked=${blocked}`, page: 1, status: st });
+            await backoff(1);
+            attempt--;
+            continue;
+          }
+          if (st >= 400 && st < 500) throw blockedError(st, lastBlock?.text || err.message);
+          throw err;
+        }
+        const req = buildReq(orderId, session);
         const fetchOptions = {
           ...this._buildFetchOptions(task, req, reqProxy),
           jsonHtmlField: cfg.jsonHtmlField || null, // розгорнути HTML із JSON (Livewire)
@@ -1818,6 +2038,23 @@ class ParserService {
           throw err;
         }
         const text = rawBody != null ? rawBody : $("body").text();
+
+        // Сесія/токен прострочені (Laravel 419) — нова сесія для цього проксі й повтор
+        if (status === 419 && preActive) {
+          dropSession(reqProxy);
+          continue;
+        }
+        // Блок сайту/Cloudflare — інший проксі (з новою сесією); всі блокують — помилка
+        if (status === 401 || status === 403) {
+          dropSession(reqProxy);
+          lastBlock = { status, text };
+          if (blocked >= maxBlocked) throw blockedError(status, text);
+          blocked++;
+          ctx.emit(task._id, { type: "page:fetch", runId: ctx.runId, url: `${cfg.url}#blocked=${blocked}`, page: 1, status });
+          await backoff(1);
+          attempt--;
+          continue;
+        }
 
         // Ліміт частоти: чекаємо вказану кількість секунд, оновлюємо токен і повторюємо
         if (rateRe) {
@@ -1840,8 +2077,9 @@ class ParserService {
               page: 1,
               status: 429,
             });
+            onState("limit", { ms: waitMs });
             await new Promise((r) => setTimeout(r, waitMs));
-            await refresh(reqProxy).catch(() => {});
+            await refresh(session, reqProxy).catch(() => dropSession(reqProxy));
             continue;
           }
         }

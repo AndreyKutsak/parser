@@ -580,3 +580,53 @@ body.sidebar-open #sidebar {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Паралельно по проксі (форма задачі) ─────────────────────────── */
+.par-box {
+  margin-top: 14px; padding: 12px 14px;
+  border-left: 3px solid var(--primary); background: var(--bg);
+  border-radius: 0 6px 6px 0;
+}
+.par-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; }
+.par-options { margin-top: 12px; }
+.par-which { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.par-which label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.par-list {
+  margin-top: 8px; max-height: 220px; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
+}
+.par-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  border-bottom: 1px solid var(--border); cursor: pointer; font-size: 13px;
+}
+.par-item:last-child { border-bottom: none; }
+.par-item:hover { background: #f1f5f9; }
+.par-item-off .par-name { color: var(--text-2); }
+.par-name { font-variant-numeric: tabular-nums; }
+.par-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.par-dot-ok  { background: var(--success); }
+.par-dot-off { background: #cbd5e1; }
+.par-off-note { margin-left: auto; font-size: 11px; color: var(--text-2); }
+.par-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.par-grid .form-group { margin-bottom: 8px; }
+.par-estimate { font-size: 13px; color: var(--text); line-height: 1.5; }
+.par-estimate strong { color: var(--primary-d); font-variant-numeric: tabular-nums; }
+.par-estimate-was { color: var(--text-2); }
+.par-estimate-warn { color: #92400e; }
+@media (max-width: 640px) { .par-grid { grid-template-columns: 1fr; } }
+
+/* ── Потоки в моніторі ───────────────────────────────────────────── */
+.lanes { flex-shrink: 0; padding: 10px 20px 12px; border-bottom: 1px solid var(--border); max-height: 38vh; overflow-y: auto; }
+.lanes-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-bottom: 6px; }
+.lanes-title { font-weight: 600; }
+.lanes-sum { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.lanes-table thead th { padding: 6px 10px; font-size: 12px; }
+.lanes-table tbody td { padding: 6px 10px; font-variant-numeric: tabular-nums; }
+.lanes-table .num { text-align: right; }
+.lanes-table tbody tr:hover { background: transparent; }
+.lane-proxy { white-space: nowrap; }
+.lane-st { color: var(--text-2); }
+.lane-st-req { color: var(--primary); font-weight: 600; }
+.lane-st-limit { color: #92400e; }
+.lane-st-dead { color: var(--danger); display: inline-block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.lane-dead td { background: #fef2f2; }

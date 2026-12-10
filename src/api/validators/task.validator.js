@@ -147,6 +147,14 @@ const createTaskSchema = Joi.object({
     perRequest: Joi.boolean().default(false),
     pool: Joi.string().valid("all", "proxy", "vpn").default("all"),
     proxyId: Joi.string().hex().length(24).allow(null),
+    // Паралельно по проксі (див. task.model proxy.parallel)
+    parallel: Joi.object({
+      enabled: Joi.boolean().default(false),
+      proxyIds: Joi.array().items(Joi.string().hex().length(24)).max(200).default([]),
+      maxLanes: Joi.number().integer().min(1).max(200).allow(null).default(null),
+      pauseMin: Joi.number().min(0).max(3600).allow(null).default(null),
+      pauseMax: Joi.number().min(0).max(3600).allow(null).default(null),
+    }).default({}),
   }).default({}),
 
   options: Joi.object({

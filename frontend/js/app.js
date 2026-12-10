@@ -1033,6 +1033,7 @@ const openTaskModal = (task = null) => {
     if (pr) pr.checked = !!task?.proxy?.perRequest;
   }
   populateProxyChoice(task?.proxy || {});
+  Parallel.fill(task?.proxy?.parallel || {});
   toggleProxyChoice();
   {
     // Режим підрахунку замовлень за день
@@ -2882,6 +2883,82 @@ const disableSubTask = async (taskId, subTaskId) => {
   }
 };
 
+// ── Потоки по проксі в моніторі (подія lanes:state) ───────────────────────
+const Lanes = (() => {
+  let snap = null; // останній знімок
+  let receivedAt = 0;
+  let tick = null;
+  const box = () => document.getElementById("live-monitor-lanes");
+
+  const clock = (ms) => {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  };
+
+  const stateCell = (l) => {
+    const left = l.leftMs != null ? l.leftMs - (Date.now() - receivedAt) : null;
+    switch (l.state) {
+      case "request": return `<span class="lane-st lane-st-req">запит</span>`;
+      case "pause": return `<span class="lane-st">пауза ${clock(left)}</span>`;
+      case "limit": return `<span class="lane-st lane-st-limit">ліміт сайту ${clock(left)}</span>`;
+      case "dead": return `<span class="lane-st lane-st-dead" title="${escHtml(l.error || "")}">зупинився: ${escHtml(l.error || "помилка")}</span>`;
+      case "done": return `<span class="lane-st">завершив</span>`;
+      default: return `<span class="lane-st">очікує</span>`;
+    }
+  };
+
+  const render = () => {
+    const el = box();
+    if (!el || !snap) return;
+    const lanes = snap.lanes || [];
+    const alive = lanes.filter((l) => l.state !== "dead" && l.state !== "done").length;
+    const checked = lanes.reduce((s, l) => s + l.probes, 0);
+    const found = lanes.reduce((s, l) => s + l.found, 0);
+    el.hidden = false;
+    el.innerHTML = `
+      <div class="lanes-head">
+        <span class="lanes-title">Потоки: ${alive} з ${lanes.length} працюють</span>
+        <span class="lanes-sum">перевірено ${checked}, знайдено ${found}${snap.accepted != null ? `, збережено до № ${escHtml(String(snap.accepted))}` : ""}</span>
+      </div>
+      <div class="table-wrap">
+        <table class="lanes-table">
+          <thead><tr><th>Проксі</th><th>Стан</th><th>Номер</th><th class="num">Перевірено</th><th class="num">Знайдено</th></tr></thead>
+          <tbody>${lanes
+            .map(
+              (l) => `<tr class="${l.state === "dead" ? "lane-dead" : ""}">
+                <td class="lane-proxy">${escHtml(l.proxy)}</td>
+                <td>${stateCell(l)}</td>
+                <td class="num">${l.id != null ? escHtml(String(l.id)) : "—"}</td>
+                <td class="num">${l.probes}</td>
+                <td class="num">${l.found}</td>
+              </tr>`,
+            )
+            .join("")}</tbody>
+        </table>
+      </div>`;
+    // Відлік пауз — раз на секунду, поки є що відлічувати
+    const counting = lanes.some((l) => (l.state === "pause" || l.state === "limit") && l.leftMs != null);
+    if (counting && !tick) tick = setInterval(render, 1000);
+    if (!counting && tick) { clearInterval(tick); tick = null; }
+  };
+
+  const update = (ev) => {
+    snap = ev;
+    receivedAt = Date.now();
+    render();
+  };
+
+  const reset = () => {
+    snap = null;
+    clearInterval(tick);
+    tick = null;
+    const el = box();
+    if (el) { el.hidden = true; el.innerHTML = ""; }
+  };
+
+  return { update, reset };
+})();
+
 // ── Live Monitor ──────────────────────────────────────────────────────────
 
 const LiveMonitor = (() => {
@@ -2898,6 +2975,7 @@ const LiveMonitor = (() => {
     // Reset state
     pages.clear();
     stats = { records: 0, pages: 0, maxPages: 0, paginationEnabled: false };
+    Lanes.reset();
     $("live-monitor-body").innerHTML = "";
     $("live-monitor-footer").innerHTML = "";
     $("live-monitor-title").textContent = taskName || "Моніторинг";
@@ -2932,6 +3010,10 @@ const LiveMonitor = (() => {
   const handleEvent = (ev) => {
     switch (ev.type) {
       case "connected":
+        break;
+
+      case "lanes:state":
+        Lanes.update(ev);
         break;
 
       case "run:start":
@@ -3937,7 +4019,166 @@ const runSiteCheck = async () => {
 const toggleProxyChoice = () => {
   document.getElementById("tf-proxy-choice-wrap").style.display =
     document.getElementById("tf-proxy-enabled").checked ? "block" : "none";
+  Parallel.render();
 };
+
+// ── Паралельно по проксі (task.proxy.parallel) ───────────────────────────
+const Parallel = (() => {
+  const $ = (id) => document.getElementById(id);
+  let proxies = []; // усі проксі/VPN (для списку вибору)
+  let picked = new Set(); // id вибраних, коли «Лише вибрані»
+
+  const pool = () => {
+    const v = $("tf-proxy-choice")?.value || "pool:all";
+    return v.startsWith("pool:") ? v.slice(5) : null; // null — закріплений проксі, не ротація
+  };
+  const inPool = (p, pl) => (pl === "vpn" ? p.kind === "vpn" : pl === "proxy" ? p.kind !== "vpn" : true);
+  const which = () => document.querySelector('input[name="tf-par-which"]:checked')?.value || "all";
+  const num = (id) => {
+    const v = $(id)?.value;
+    return v === "" || v == null ? null : Number(v);
+  };
+
+  const load = async () => {
+    try {
+      proxies = (await API.proxies.list({ limit: 1000 })).items || [];
+    } catch {
+      proxies = [];
+    }
+    render();
+  };
+
+  /** Проксі, які реально стануть потоками (лише робочі — так само відбирає сервер) */
+  const laneList = () => {
+    const pl = pool();
+    if (!pl) return [];
+    let list = proxies.filter((p) => inPool(p, pl) && p.status === "active");
+    if (which() === "picked") list = list.filter((p) => picked.has(p._id));
+    const max = num("tf-par-max");
+    return max > 0 ? list.slice(0, max) : list;
+  };
+
+  const fmtPause = (s) => {
+    if (s < 90) return `${Math.round(s)} с`;
+    const m = s / 60;
+    return `${Number.isInteger(m) ? m : m.toFixed(1).replace(".", ",")} хв`;
+  };
+
+  /** Пауза одного проксі: з цього блоку, інакше з режиму замовлень, інакше «затримка між сторінками» */
+  const pauseRange = () => {
+    const pmin = num("tf-par-pause-min");
+    if (pmin > 0) return { lo: pmin, hi: Math.max(pmin, num("tf-par-pause-max") || 0), from: "" };
+    const omin = num("tf-oc-pause-min");
+    if (omin > 0) return { lo: omin, hi: Math.max(omin, num("tf-oc-pause-max") || 0), from: " (пауза з режиму замовлень)" };
+    const d = (num("tf-delay") || 0) / 1000;
+    return { lo: d, hi: d, from: " (затримка між сторінками)" };
+  };
+
+  const estimate = () => {
+    const el = $("tf-par-estimate");
+    if (!el) return;
+    const lanes = laneList().length;
+    if (lanes < 2) {
+      el.className = "par-estimate par-estimate-warn";
+      el.textContent = which() === "picked"
+        ? `Виберіть щонайменше 2 робочих проксі — зараз ${lanes}. Інакше задача піде одним потоком.`
+        : `У пулі ${lanes} робочих проксі — для паралельної роботи потрібно щонайменше 2. Задача піде одним потоком.`;
+      return;
+    }
+    const { lo, hi, from } = pauseRange();
+    const avg = (lo + hi) / 2;
+    el.className = "par-estimate";
+    if (!(avg > 0)) {
+      el.textContent = `${lanes} потоків без паузи між запитами — задайте паузу, щоб сайт не заблокував проксі.`;
+      el.className = "par-estimate par-estimate-warn";
+      return;
+    }
+    const perLane = 3600 / avg;
+    // Діапазон в одних одиницях: «1–10 хв», а не «60 с–10 хв»
+    const mins = (s) => { const m = s / 60; return Number.isInteger(m) ? m : m.toFixed(1).replace(".", ","); };
+    const n10 = lanes % 10, n100 = lanes % 100;
+    const lanesWord = n10 === 1 && n100 !== 11 ? "потік" : n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14) ? "потоки" : "потоків";
+    const pauseText = lo === hi
+      ? `раз на ${fmtPause(lo)}`
+      : hi >= 90 ? `раз на ${mins(lo)}–${mins(hi)} хв` : `раз на ${Math.round(lo)}–${Math.round(hi)} с`;
+    el.innerHTML =
+      `<strong>${lanes} ${lanesWord}</strong>, кожен робить запит ${pauseText}${escHtml(from)}: ` +
+      `разом ≈ <strong>${Math.round(perLane * lanes)}</strong> запитів за годину ` +
+      `<span class="par-estimate-was">(одним потоком ≈ ${Math.round(perLane)})</span>`;
+  };
+
+  const renderList = () => {
+    const box = $("tf-par-list");
+    if (!box) return;
+    const pl = pool();
+    const show = which() === "picked";
+    box.style.display = show ? "" : "none";
+    if (!show) return;
+    const list = proxies.filter((p) => inPool(p, pl));
+    if (!list.length) {
+      box.innerHTML = `<p class="form-hint">У цьому пулі немає жодного проксі — додайте їх у розділі «Проксі».</p>`;
+      return;
+    }
+    box.innerHTML = list
+      .map((p) => {
+        const ok = p.status === "active";
+        const label = p.kind === "vpn" ? p.name || p.vpnEndpoint || p.host : `${p.host}:${p.port}`;
+        return `<label class="par-item${ok ? "" : " par-item-off"}">
+          <input type="checkbox" value="${escHtml(p._id)}" ${picked.has(p._id) ? "checked" : ""} onchange="Parallel.toggle(this)" />
+          <span class="par-dot ${ok ? "par-dot-ok" : "par-dot-off"}" aria-hidden="true"></span>
+          <span class="par-name">${escHtml(label)}</span>
+          ${ok ? "" : '<span class="par-off-note">не працює — пропускається</span>'}
+        </label>`;
+      })
+      .join("");
+  };
+
+  const render = () => {
+    const wrap = $("tf-par-wrap");
+    if (!wrap) return;
+    // Лише при ротації: із закріпленим проксі паралелити нічого
+    wrap.style.display = pool() ? "" : "none";
+    const on = !!$("tf-par-enabled")?.checked;
+    $("tf-par-options").style.display = on ? "" : "none";
+    if (!on) return;
+    renderList();
+    estimate();
+  };
+
+  const toggle = (cb) => {
+    if (cb.checked) picked.add(cb.value);
+    else picked.delete(cb.value);
+    estimate();
+  };
+
+  /** Заповнити з task.proxy.parallel */
+  const fill = (par = {}) => {
+    $("tf-par-enabled").checked = !!par.enabled;
+    picked = new Set((par.proxyIds || []).map(String));
+    const w = picked.size ? "picked" : "all";
+    document.querySelectorAll('input[name="tf-par-which"]').forEach((r) => { r.checked = r.value === w; });
+    $("tf-par-max").value = par.maxLanes ?? "";
+    $("tf-par-pause-min").value = par.pauseMin ?? "";
+    $("tf-par-pause-max").value = par.pauseMax ?? "";
+    load();
+  };
+
+  /** Прочитати для task.proxy.parallel */
+  const read = () => ({
+    enabled: !!$("tf-par-enabled")?.checked,
+    proxyIds: which() === "picked" ? [...picked] : [],
+    maxLanes: num("tf-par-max") || null,
+    pauseMin: num("tf-par-pause-min"),
+    pauseMax: num("tf-par-pause-max"),
+  });
+
+  // Оцінка залежить і від пауз режиму замовлень та «затримки між сторінками»
+  document.addEventListener("input", (e) => {
+    if (["tf-oc-pause-min", "tf-oc-pause-max", "tf-delay"].includes(e.target?.id)) estimate();
+  });
+
+  return { render, estimate, toggle, fill, read };
+})();
 
 /** Заповнює select: ротація (усі / лише проксі / лише VPN) + кожен VPN окремо. */
 const populateProxyChoice = async (proxyCfg = {}) => {
@@ -3970,6 +4211,7 @@ const populateProxyChoice = async (proxyCfg = {}) => {
     (fixed ? `<optgroup label="Конкретний проксі"><option value="${fixed._id}">${fixed.host}:${fixed.port}</option></optgroup>` : "");
   sel.value = chosen || current;
   if (!sel.value) sel.value = current.startsWith("pool:") ? current : "pool:all";
+  Parallel.render();
 };
 
 // Заповнює форму готовим прикладом для service-market.com.ua (Livewire):
@@ -4075,9 +4317,10 @@ const readProxyChoice = () => {
   const enabled = document.getElementById("tf-proxy-enabled").checked;
   const perRequest = !!document.getElementById("tf-proxy-per-request")?.checked;
   const v = document.getElementById("tf-proxy-choice")?.value || "pool:all";
+  const parallel = Parallel.read();
   return v.startsWith("pool:")
-    ? { enabled, rotate: true, perRequest, pool: v.slice(5), proxyId: null }
-    : { enabled, rotate: false, perRequest, pool: "all", proxyId: v };
+    ? { enabled, rotate: true, perRequest, pool: v.slice(5), proxyId: null, parallel }
+    : { enabled, rotate: false, perRequest, pool: "all", proxyId: v, parallel };
 };
 
 const importProxies = async () => {
@@ -4599,6 +4842,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     .getElementById("btn-close-live-monitor")
     ?.addEventListener("click", () => {
       LiveMonitor.close();
+      Lanes.reset();
       document.getElementById("live-monitor-modal").classList.remove("open");
     });
   const updatePaginationOffsetRow = () => {

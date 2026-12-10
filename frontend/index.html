@@ -1904,7 +1904,7 @@
                 проксі / VPN
               </label>
               <div id="tf-proxy-choice-wrap" style="display: none; margin-top: 8px">
-                <select id="tf-proxy-choice" class="form-control"></select>
+                <select id="tf-proxy-choice" class="form-control" onchange="Parallel.render()"></select>
                 <p class="form-hint">
                   Ротація — кожен запуск і кожна повторна спроба бере наступний робочий зі списку.
                   VPN додаються в розділі «Проксі» → «+ VPN» або «Імпорт VPN Gate».
@@ -1919,6 +1919,43 @@
                   Обходить ліміт частоти сайту (напр. «не більше N запитів за хвилину
                   з однієї IP»). Потрібен режим ротації та достатньо робочих проксі.
                 </p>
+
+                <div id="tf-par-wrap" class="par-box">
+                  <label class="par-toggle">
+                    <input type="checkbox" id="tf-par-enabled" onchange="Parallel.render()" />
+                    Паралельно: окремий потік на кожен проксі
+                  </label>
+                  <p class="form-hint">
+                    Кожен проксі працює зі своєю сесією і своєю паузою, а номери замовлень беруться
+                    зі спільної черги, тож одне замовлення двічі не перевіряється. Діє в режимах
+                    підрахунку замовлень.
+                  </p>
+                  <div id="tf-par-options" class="par-options">
+                    <div class="form-group">
+                      <span class="form-label">Які проксі</span>
+                      <div class="par-which">
+                        <label><input type="radio" name="tf-par-which" value="all" checked onchange="Parallel.render()" /> Усі робочі з пулу</label>
+                        <label><input type="radio" name="tf-par-which" value="picked" onchange="Parallel.render()" /> Лише вибрані</label>
+                      </div>
+                      <div id="tf-par-list" class="par-list" role="group" aria-label="Проксі для потоків"></div>
+                    </div>
+                    <div class="par-grid">
+                      <div class="form-group">
+                        <label class="form-label" for="tf-par-max">Не більше потоків</label>
+                        <input id="tf-par-max" type="number" class="form-control" min="1" max="200" placeholder="без обмеження" oninput="Parallel.estimate()" />
+                      </div>
+                      <div class="form-group">
+                        <label class="form-label" for="tf-par-pause-min">Пауза на проксі від, с</label>
+                        <input id="tf-par-pause-min" type="number" class="form-control" min="0" max="3600" placeholder="як у режимі" oninput="Parallel.estimate()" />
+                      </div>
+                      <div class="form-group">
+                        <label class="form-label" for="tf-par-pause-max">до, с</label>
+                        <input id="tf-par-pause-max" type="number" class="form-control" min="0" max="3600" placeholder="як у режимі" oninput="Parallel.estimate()" />
+                      </div>
+                    </div>
+                    <p id="tf-par-estimate" class="par-estimate" aria-live="polite"></p>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2508,6 +2545,7 @@
           </div>
           <button class="btn-close" id="btn-close-live-monitor">✕</button>
         </div>
+        <section id="live-monitor-lanes" class="lanes" hidden aria-label="Потоки по проксі"></section>
         <div
           id="live-monitor-body"
           style="

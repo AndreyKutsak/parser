@@ -5,3 +5,6 @@ logs/
 .DS_Store
 dist/
 coverage/
+
+# Знімки й логи перевірок Playwright MCP
+.playwright-mcp/
