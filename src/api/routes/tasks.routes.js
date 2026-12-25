@@ -6,7 +6,7 @@ const analytics = require('../controllers/analytics.controller');
 const preview = require('../controllers/preview.controller');
 const rawLoginCtrl = require('../controllers/raw-login.controller');
 const { requireAuth, requireApiToken } = require('../middlewares/auth.middleware');
-const { validateCreate, validateUpdate, validatePreview } = require('../validators/task.validator');
+const { validateCreate, validateUpdate, validatePreview, validateRawLogin } = require('../validators/task.validator');
 
 // SSE live — auth via ?token= query param (EventSource cannot set headers), must be BEFORE router.use(requireAuth)
 router.get('/:id/live',    tasks.live);
@@ -19,7 +19,7 @@ router.post('/preview', requireApiToken, validatePreview, preview.preview);
 
 // Пряма HTTP-авторизація на сайті конкурента (форма логін/пароль -> cookies), виконана цим
 // сервером — те саме призначення, той самий статичний токен, що і /preview.
-router.post('/raw-login', requireApiToken, rawLoginCtrl.rawLogin);
+router.post('/raw-login', requireApiToken, validateRawLogin, rawLoginCtrl.rawLogin);
 
 router.use(requireAuth);
 
