@@ -268,4 +268,4 @@ const checkSiteBatch = async (proxies, url, onResult) => {
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, proxies.length) }, worker));
 };
 
-module.exports = { validateProxy, validateBatch, precheck, checkSite, checkSiteBatch, fetchSiteOnce };
+module.exports = { buildAgents, validateProxy, validateBatch, precheck, checkSite, checkSiteBatch, fetchSiteOnce };

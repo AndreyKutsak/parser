@@ -231,6 +231,14 @@ const updateTaskSchema = createTaskSchema.fork(
   (s) => s.optional(),
 );
 
+// Проксі для разових запитів із токеном (/preview, /raw-login)
+const requestProxySchema = Joi.object({
+  enabled: Joi.boolean().default(false),
+  rotate: Joi.boolean().default(true),
+  pool: Joi.string().valid("all", "proxy", "vpn").default("all"),
+  proxyId: Joi.string().hex().length(24).allow(null).default(null),
+});
+
 const previewSchema = Joi.object({
   url: Joi.string().uri().required(),
   engine: Joi.string().valid("static", "dynamic").default("static"),
@@ -246,12 +254,7 @@ const previewSchema = Joi.object({
       }),
   }).required(),
 
-  proxy: Joi.object({
-    enabled: Joi.boolean().default(false),
-    rotate: Joi.boolean().default(true),
-    pool: Joi.string().valid("all", "proxy", "vpn").default("all"),
-    proxyId: Joi.string().hex().length(24).allow(null).default(null),
-  }).default({}),
+  proxy: requestProxySchema.default({}),
 
   // Reuse a saved SiteAuth's stored cookies (same mechanism real task runs use) —
   // lets the preview/test endpoint verify parsing against login-protected sites
@@ -276,6 +279,11 @@ const previewSchema = Joi.object({
   }).default({}),
 });
 
+// Решту полів (url, method, requestFields, successPattern) перевіряє сам контролер
+const rawLoginSchema = Joi.object({
+  proxy: requestProxySchema.allow(null),
+}).unknown(true);
+
 const validate = (schema) => (req, res, next) => {
   const { error, value } = schema.validate(req.body, {
     abortEarly: false,
@@ -299,4 +307,5 @@ module.exports = {
   validateCreate: validate(createTaskSchema),
   validateUpdate: validate(updateTaskSchema),
   validatePreview: validate(previewSchema),
+  validateRawLogin: validate(rawLoginSchema),
 };
